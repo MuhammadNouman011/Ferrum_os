@@ -1,0 +1,3 @@
+[unstable]
+# lets the runner crate depend on the kernel *binary* (artifact dependency)
+bindeps = true

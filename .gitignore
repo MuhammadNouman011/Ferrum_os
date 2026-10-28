@@ -1,0 +1,9 @@
+# build output; the ready-to-boot disk images are kept so Ferrum.bat works after a clone
+/target/*
+!/target/images/
+
+# personal notes kept locally, not part of the public repository
+/project.docx
+/docs/VIVA_GUIDE.md
+/docs/VIVA_QA.md
+/docs/PHASES.md
