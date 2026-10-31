@@ -1,0 +1,536 @@
+//! The newer desktop apps: Calculator, Files, Paint and Settings.
+//! Like the others in `apps.rs`, each one draws into its window's canvas and
+//! reacts to clicks / keys the desktop forwards to it.
+
+use crate::apps::content_size;
+use crate::canvas::Canvas;
+use crate::desktop::{self, AppKind};
+use crate::gfx::{Color, FontSize};
+use crate::keyboard::Key;
+use crate::{allocator, fs, memory, mouse, task, time, ui};
+use alloc::string::String;
+use core::sync::atomic::Ordering;
+
+const SMALL: FontSize = FontSize::Small;
+const MUTED: Color = Color::hex(0x9aa1b2);
+const CARD: Color = Color::hex(0x1e2230);
+const BG: Color = Color::hex(0x12141b);
+const DARK_INK: Color = Color::hex(0x14100c);
+
+// ---- Calculator -------------------------------------------------------------------------
+
+pub struct Calculator {
+    /// what is being typed
+    entry: String,
+    /// left operand and pending operator
+    acc: Option<f64>,
+    op: Option<char>,
+    /// the last finished calculation, shown small above the entry
+    history: String,
+    /// the next digit starts a new number
+    fresh: bool,
+}
+
+const CALC_KEYS: [[&str; 4]; 5] = [
+    ["C", "+/-", "%", "/"],
+    ["7", "8", "9", "x"],
+    ["4", "5", "6", "-"],
+    ["1", "2", "3", "+"],
+    ["0", ".", "<", "="],
+];
+
+impl Calculator {
+    pub fn new() -> Self {
+        Calculator { entry: String::from("0"), acc: None, op: None, history: String::new(), fresh: true }
+    }
+
+    fn key_rect(row: usize, col: usize) -> (isize, isize, usize, usize) {
+        let (kw, kh, gap) = (62usize, 52usize, 8usize);
+        (14 + (col * (kw + gap)) as isize, 140 + (row * (kh + gap)) as isize, kw, kh)
+    }
+
+    fn value(&self) -> f64 {
+        parse_f64(&self.entry)
+    }
+
+    fn press(&mut self, k: &str) {
+        match k {
+            "C" => *self = Calculator::new(),
+            "<" => {
+                self.entry.pop();
+                if self.entry.is_empty() || self.entry == "-" {
+                    self.entry = String::from("0");
+                }
+            }
+            "+/-" => {
+                if let Some(rest) = self.entry.strip_prefix('-') {
+                    self.entry = String::from(rest);
+                } else if self.entry != "0" {
+                    self.entry.insert(0, '-');
+                }
+            }
+            "%" => self.entry = fmt_num(self.value() / 100.0),
+            "." => {
+                if self.fresh {
+                    self.entry = String::from("0");
+                    self.fresh = false;
+                }
+                if !self.entry.contains('.') {
+                    self.entry.push('.');
+                }
+            }
+            "+" | "-" | "x" | "/" => {
+                self.finish();
+                self.acc = Some(self.value());
+                self.op = k.chars().next();
+                self.fresh = true;
+            }
+            "=" => {
+                self.finish();
+                self.acc = None;
+                self.op = None;
+                self.fresh = true;
+            }
+            d => {
+                if self.fresh || self.entry == "0" {
+                    self.entry.clear();
+                    self.fresh = false;
+                }
+                if self.entry.len() < 14 {
+                    self.entry.push_str(d);
+                }
+            }
+        }
+    }
+
+    /// Applies the pending operator to the accumulator and the entry.
+    fn finish(&mut self) {
+        let (Some(a), Some(op)) = (self.acc, self.op) else { return };
+        if self.fresh {
+            return; // two operators in a row: the second one just replaces the first
+        }
+        let b = self.value();
+        let r = match op {
+            '+' => a + b,
+            '-' => a - b,
+            'x' => a * b,
+            _ if b == 0.0 => {
+                self.history = alloc::format!("{} / 0", fmt_num(a));
+                self.entry = String::from("0");
+                self.acc = None;
+                self.op = None;
+                return;
+            }
+            _ => a / b,
+        };
+        self.history = alloc::format!("{} {} {} =", fmt_num(a), op, fmt_num(b));
+        self.entry = fmt_num(r);
+        self.acc = None;
+    }
+
+    pub fn on_click(&mut self, x: isize, y: isize) {
+        for (r, row) in CALC_KEYS.iter().enumerate() {
+            for (c, k) in row.iter().enumerate() {
+                let (kx, ky, kw, kh) = Self::key_rect(r, c);
+                if ui::inside(x, y, kx, ky, kw, kh) {
+                    self.press(k);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key) {
+        let mut buf = [0u8; 4];
+        match key {
+            Key::Char(c) if c.is_ascii_digit() => self.press(c.encode_utf8(&mut buf)),
+            Key::Char('+') => self.press("+"),
+            Key::Char('-') => self.press("-"),
+            Key::Char('*') | Key::Char('x') => self.press("x"),
+            Key::Char('/') => self.press("/"),
+            Key::Char('.') => self.press("."),
+            Key::Char('%') => self.press("%"),
+            Key::Char('=') | Key::Enter => self.press("="),
+            Key::Backspace => self.press("<"),
+            Key::Escape | Key::Char('c') => self.press("C"),
+            _ => {}
+        }
+    }
+
+    pub fn render(&mut self, c: &mut Canvas) {
+        c.fill(BG);
+        // display
+        c.rrect(14, 14, c.w - 28, 112, 14, CARD, 255);
+        let hist = match (self.acc, self.op) {
+            (Some(a), Some(op)) => alloc::format!("{} {}", fmt_num(a), op),
+            _ => self.history.clone(),
+        };
+        let hw = Canvas::text_width(&hist, SMALL) as isize;
+        c.text(c.w as isize - 30 - hw, 28, &hist, SMALL, false, MUTED);
+        let big = if self.entry.len() > 10 { FontSize::Medium } else { FontSize::Large };
+        let ew = Canvas::text_width(&self.entry, big) as isize;
+        let ey = if big == FontSize::Large { 66 } else { 78 };
+        c.text(c.w as isize - 30 - ew, ey, &self.entry, big, true, ui::WHITE);
+
+        for (r, row) in CALC_KEYS.iter().enumerate() {
+            for (col, k) in row.iter().enumerate() {
+                let (kx, ky, kw, kh) = Self::key_rect(r, col);
+                let (bg, fg) = match *k {
+                    "/" | "x" | "-" | "+" | "=" => (ui::accent(), DARK_INK),
+                    "C" | "+/-" | "%" | "<" => (Color::hex(0x3a3f4f), ui::WHITE),
+                    _ => (Color::hex(0x252a36), ui::WHITE),
+                };
+                let label = if *k == "<" { "DEL" } else { k };
+                ui::button(c, kx, ky, kw, kh, label, bg, fg);
+            }
+        }
+    }
+}
+
+/// Parses a decimal number like "-12.5" (no exponent).
+fn parse_f64(s: &str) -> f64 {
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s),
+    };
+    let mut v = 0.0f64;
+    let mut scale = 0.0f64;
+    for ch in s.chars() {
+        if ch == '.' {
+            scale = 1.0;
+        } else if let Some(d) = ch.to_digit(10) {
+            if scale == 0.0 {
+                v = v * 10.0 + d as f64;
+            } else {
+                scale /= 10.0;
+                v += d as f64 * scale;
+            }
+        }
+    }
+    if neg {
+        -v
+    } else {
+        v
+    }
+}
+
+/// Formats a result with up to 6 decimals and no trailing zeros.
+fn fmt_num(v: f64) -> String {
+    if v.is_nan() || !(-1e15..=1e15).contains(&v) {
+        return String::from("too big");
+    }
+    let mut s = alloc::format!("{:.6}", v);
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        s = String::from("0");
+    }
+    s
+}
+
+// ---- Files ------------------------------------------------------------------------------
+
+pub struct Files {
+    selected: usize,
+    status: String,
+    created: u32,
+}
+
+const FILE_ROW_H: usize = 34;
+const LIST_X: isize = 180;
+const LIST_W: usize = 230;
+
+impl Files {
+    pub fn new() -> Self {
+        Files { selected: 0, status: String::from("FerrumFS lives in RAM: files vanish on reboot"), created: 0 }
+    }
+
+    pub fn on_click(&mut self, x: isize, y: isize) {
+        let files = fs::list();
+        if ui::inside(x, y, LIST_X + 10, 12, 110, 30) {
+            self.created += 1;
+            let name = alloc::format!("new{}.txt", self.created);
+            let _ = fs::write(&name, b"Created from the Files app.\n");
+            self.status = alloc::format!("created {name}");
+            self.selected = fs::list().iter().position(|(n, _)| *n == name).unwrap_or(0);
+            return;
+        }
+        if ui::inside(x, y, LIST_X + 130, 12, 90, 30) {
+            if let Some((name, _)) = files.get(self.selected) {
+                let _ = fs::remove(name);
+                self.status = alloc::format!("deleted {name}");
+                self.selected = self.selected.saturating_sub(1);
+            }
+            return;
+        }
+        if x >= LIST_X && x < LIST_X + LIST_W as isize && y >= 56 {
+            let i = (y - 56) as usize / FILE_ROW_H;
+            if i < files.len() {
+                self.selected = i;
+            }
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key) {
+        let n = fs::list().len();
+        match key {
+            Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Down if self.selected + 1 < n => self.selected += 1,
+            _ => {}
+        }
+    }
+
+    pub fn render(&mut self, c: &mut Canvas) {
+        let files = fs::list();
+        if self.selected >= files.len() {
+            self.selected = files.len().saturating_sub(1);
+        }
+        c.fill(BG);
+
+        // sidebar
+        c.fill_rect(0, 0, 170, c.h, Color::hex(0x171a23));
+        c.text(18, 18, "PLACES", SMALL, true, MUTED);
+        c.rrect(10, 40, 150, 32, 8, ui::accent(), 50);
+        ui::icon(c, 18, 44, 24, ui::Icon::Files);
+        c.text(50, 48, "FerrumFS", SMALL, true, ui::WHITE);
+        c.text(18, 96, "STORAGE", SMALL, true, MUTED);
+        let line = alloc::format!("{} files", files.len());
+        c.text(18, 120, &line, SMALL, false, ui::WHITE);
+        let line = alloc::format!("{} bytes", fs::total_bytes());
+        c.text(18, 140, &line, SMALL, false, MUTED);
+        c.text(18, 172, "in-memory file", SMALL, false, MUTED);
+        c.text(18, 190, "system (RAM)", SMALL, false, MUTED);
+
+        // toolbar
+        ui::button(c, LIST_X + 10, 12, 110, 30, "+ New file", ui::accent(), DARK_INK);
+        ui::button(c, LIST_X + 130, 12, 90, 30, "Delete", Color::hex(0x3a2228), Color::hex(0xff9b9b));
+
+        // file list
+        for (i, (name, size)) in files.iter().enumerate() {
+            let y = 56 + (i * FILE_ROW_H) as isize;
+            if y + FILE_ROW_H as isize > c.h as isize - 30 {
+                break;
+            }
+            if i == self.selected {
+                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 8, ui::accent(), 45);
+            }
+            // little document icon
+            c.rrect(LIST_X + 10, y + 6, 16, 20, 3, Color::hex(0xdfe7f5), 255);
+            c.fill_rect(LIST_X + 13, y + 13, 10, 1, Color::hex(0x8a94a8));
+            c.fill_rect(LIST_X + 13, y + 17, 10, 1, Color::hex(0x8a94a8));
+            c.text(LIST_X + 36, y + 8, name, SMALL, i == self.selected, ui::WHITE);
+            let sz = alloc::format!("{size} B");
+            let sw = Canvas::text_width(&sz, SMALL) as isize;
+            c.text(LIST_X + LIST_W as isize - 10 - sw, y + 8, &sz, SMALL, false, MUTED);
+        }
+
+        // preview of the selected file
+        let px = LIST_X + LIST_W as isize + 12;
+        let pw = c.w - px as usize - 12;
+        c.rrect(px, 56, pw, c.h - 96, 10, CARD, 255);
+        if let Some((name, _)) = files.get(self.selected) {
+            c.text(px + 14, 68, name, SMALL, true, ui::accent());
+            let text = fs::read(name).ok().and_then(|d| String::from_utf8(d).ok()).unwrap_or_default();
+            let cols = (pw - 28) / SMALL.width();
+            let mut row = 0;
+            'outer: for raw in text.split('\n') {
+                if raw.is_empty() {
+                    row += 1;
+                    continue;
+                }
+                for line in desktop::wrap(raw, cols) {
+                    let y = 96 + row * 18;
+                    if y > c.h as isize - 62 {
+                        break 'outer;
+                    }
+                    c.text(px + 14, y, &line, SMALL, false, Color::hex(0xd8dbe3));
+                    row += 1;
+                }
+            }
+        } else {
+            c.text(px + 14, 68, "no files", SMALL, false, MUTED);
+        }
+
+        // status bar
+        c.fill_rect(0, c.h as isize - 30, c.w, 30, Color::hex(0x0e1016));
+        c.text(14, c.h as isize - 23, &self.status, SMALL, false, MUTED);
+    }
+}
+
+// ---- Paint ------------------------------------------------------------------------------
+
+pub struct Paint {
+    art: Canvas,
+    color: usize,
+    brush: usize,
+    last: Option<(isize, isize)>,
+}
+
+const PAINT_COLORS: [u32; 10] =
+    [0xffffff, 0x111111, 0xff4d6d, 0xff9a3c, 0xffd166, 0x06d6a0, 0x38bdf8, 0x3a86ff, 0x8b5cf6, 0xff6bd5];
+const BRUSHES: [usize; 3] = [3, 7, 14];
+const PAINT_TOP: isize = 52;
+const PAPER: Color = Color::hex(0xfaf7f2);
+
+impl Paint {
+    pub fn new() -> Self {
+        let (w, h) = content_size(AppKind::Paint, 0, 0);
+        let mut art = Canvas::new(w - 24, h - PAINT_TOP as usize - 12, PAPER);
+        art.text(14, 12, "Draw with the mouse. Pick a colour and a brush above.", SMALL, false, Color::hex(0xa09a90));
+        Paint { art, color: 6, brush: 1, last: None }
+    }
+
+    fn clear_x(&self) -> isize {
+        self.art.w as isize + 12 - 80
+    }
+
+    pub fn on_click(&mut self, x: isize, y: isize) {
+        for i in 0..PAINT_COLORS.len() {
+            if ui::inside(x, y, 14 + i as isize * 34, 12, 28, 28) {
+                self.color = i;
+                return;
+            }
+        }
+        for i in 0..BRUSHES.len() {
+            if ui::inside(x, y, 370 + i as isize * 40, 12, 34, 28) {
+                self.brush = i;
+                return;
+            }
+        }
+        if ui::inside(x, y, self.clear_x(), 12, 80, 28) {
+            self.art.fill(PAPER);
+            return;
+        }
+        self.last = None;
+        self.on_drag(x, y);
+    }
+
+    pub fn on_drag(&mut self, x: isize, y: isize) {
+        let (ax, ay) = (x - 12, y - PAINT_TOP);
+        if ay < 0 && self.last.is_none() {
+            return; // the press began on the toolbar
+        }
+        let col = Color::hex(PAINT_COLORS[self.color]);
+        let width = BRUSHES[self.brush] as isize;
+        match self.last {
+            Some((lx, ly)) => self.art.stroke(lx, ly, ax, ay, width, col),
+            None => self.art.circle(ax, ay, width / 2, col),
+        }
+        self.last = Some((ax, ay));
+    }
+
+    pub fn render(&mut self, c: &mut Canvas) {
+        // a new stroke starts once the button is released
+        if mouse::BUTTONS.load(Ordering::Relaxed) & 1 == 0 {
+            self.last = None;
+        }
+        c.fill(BG);
+        for (i, &col) in PAINT_COLORS.iter().enumerate() {
+            let sx = 14 + i as isize * 34;
+            if i == self.color {
+                c.rrect(sx - 3, 9, 34, 34, 9, ui::WHITE, 255);
+            }
+            c.rrect(sx, 12, 28, 28, 7, Color::hex(col), 255);
+        }
+        for (i, &b) in BRUSHES.iter().enumerate() {
+            let bx = 370 + i as isize * 40;
+            let bg = if i == self.brush { Color::hex(0x4a5063) } else { Color::hex(0x252a36) };
+            c.rrect(bx, 12, 34, 28, 7, bg, 255);
+            c.disc(bx + 17, 26, b as isize / 2, ui::WHITE, 255);
+        }
+        let cx = self.clear_x();
+        ui::button(c, cx, 12, 80, 28, "Clear", Color::hex(0x3a2228), Color::hex(0xff9b9b));
+        c.draw_canvas(&self.art, 12, PAINT_TOP);
+    }
+}
+
+// ---- Settings ---------------------------------------------------------------------------
+
+pub struct Settings {
+    note: String,
+}
+
+const POLICIES: [(task::Policy, &str); 2] =
+    [(task::Policy::RoundRobin, "Round Robin"), (task::Policy::Priority, "Priority")];
+
+impl Settings {
+    pub fn new() -> Self {
+        Settings { note: String::new() }
+    }
+
+    fn swatch_rect(i: usize) -> (isize, isize, usize, usize) {
+        (24 + i as isize * 172, 56, 160, 96)
+    }
+
+    fn sched_rect(i: usize) -> (isize, isize, usize, usize) {
+        (24 + i as isize * 172, 206, 160, 40)
+    }
+
+    pub fn on_click(&mut self, x: isize, y: isize) {
+        for i in 0..ui::THEMES.len() {
+            let (sx, sy, sw, sh) = Self::swatch_rect(i);
+            if ui::inside(x, y, sx, sy, sw, sh) {
+                ui::set_theme(i);
+                self.note = alloc::format!("Theme changed to {}", ui::THEMES[i].name);
+                return;
+            }
+        }
+        for (i, (p, _)) in POLICIES.iter().enumerate() {
+            let (bx, by, bw, bh) = Self::sched_rect(i);
+            if ui::inside(x, y, bx, by, bw, bh) {
+                task::with(|s| s.policy = *p);
+                self.note = alloc::format!("Scheduler switched to {} - live, nothing restarted", p.name());
+                return;
+            }
+        }
+    }
+
+    pub fn render(&mut self, c: &mut Canvas) {
+        c.fill(BG);
+        c.text(24, 22, "APPEARANCE", SMALL, true, MUTED);
+        for (i, t) in ui::THEMES.iter().enumerate() {
+            let (x, y, w, h) = Self::swatch_rect(i);
+            let mut prev = Canvas::new(w, h - 26, t.top);
+            ui::wallpaper(&mut prev, t);
+            c.draw_canvas(&prev, x, y);
+            if i == ui::theme_index() {
+                c.rrect_outline(x - 3, y - 3, w + 6, h - 20, 10, t.accent, 255);
+                c.rrect_outline(x - 2, y - 2, w + 4, h - 22, 9, t.accent, 255);
+            } else {
+                c.rrect_outline(x, y, w, h - 26, 8, ui::WHITE, 40);
+            }
+            ui::centered(c, x, w, y + h as isize - 20, t.name, SMALL, i == ui::theme_index(), ui::WHITE);
+        }
+
+        c.text(24, 176, "CPU SCHEDULER", SMALL, true, MUTED);
+        let cur = task::with(|s| s.policy);
+        for (i, (p, label)) in POLICIES.iter().enumerate() {
+            let (x, y, w, h) = Self::sched_rect(i);
+            let (bg, fg) = if cur == *p { (ui::accent(), DARK_INK) } else { (Color::hex(0x252a36), ui::WHITE) };
+            ui::button(c, x, y, w, h, label, bg, fg);
+        }
+
+        c.text(24, 270, "SYSTEM", SMALL, true, MUTED);
+        let st = memory::stats();
+        let (hu, ht) = allocator::usage();
+        let lines = [
+            alloc::format!("Ferrum OS {}   x86_64, single core", crate::VERSION),
+            alloc::format!("RAM    {} / {} MiB in use", st.used_frames * 4 / 1024, st.usable_frames * 4 / 1024),
+            alloc::format!("Heap   {} KiB / {} MiB", hu / 1024, ht >> 20),
+            alloc::format!("CPU    {} MHz (measured with the TSC)", time::tsc_hz() / 1_000_000),
+        ];
+        for (i, l) in lines.iter().enumerate() {
+            c.text(24, 294 + i as isize * 20, l, SMALL, false, Color::hex(0xd8dbe3));
+        }
+        if !self.note.is_empty() {
+            c.rrect(24, c.h as isize - 40, c.w - 48, 28, 8, ui::accent(), 40);
+            c.text(36, c.h as isize - 34, &self.note, SMALL, false, ui::WHITE);
+        }
+    }
+}

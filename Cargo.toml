@@ -1,0 +1,45 @@
+[package]
+name = "ferrum"
+version = "0.1.0"
+edition = "2021"
+description = "Ferrum OS - builds bootable disk images and launches QEMU"
+
+[workspace]
+members = ["kernel"]
+exclude = ["vendor"]
+
+[build-dependencies]
+bootloader = "0.11"
+kernel = { path = "kernel", artifact = "bin", target = "x86_64-unknown-none" }
+
+# Patched copy of the bootloader that builds its stages one at a time (low-RAM PC).
+[patch.crates-io]
+bootloader = { path = "vendor/bootloader" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+
+# The kernel is a *build* dependency of the image builder, and Cargo compiles
+# build dependencies without optimisation by default. Per-package settings win
+# over that, so the kernel and the libraries it runs are optimised here.
+# No debug info either: a smaller image boots much faster from BIOS.
+[profile.dev.package.kernel]
+opt-level = 3
+debug = false
+strip = "debuginfo"
+
+[profile.dev.package.noto-sans-mono-bitmap]
+opt-level = 3
+
+[profile.dev.package.linked_list_allocator]
+opt-level = 3
+
+[profile.dev.package.spin]
+opt-level = 3
+
+[profile.dev.package.x86_64]
+opt-level = 3
+
+[profile.release]
+panic = "abort"
