@@ -19,6 +19,7 @@ mod boot_screen;
 mod canvas;
 mod console;
 mod desktop;
+mod font;
 mod fs;
 mod gdt;
 mod gfx;
@@ -82,8 +83,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let tsc_hz = time::calibrate();
     let kernel_entry_us = time::ticks_to_us(entry_tsc);
 
+    // The boot screen is just the Ferrum mark and a spinner; the step-by-step
+    // log below goes to the serial port (the screen console stays off).
     let layout = boot_screen::draw_intro().expect("display not initialised");
-    console::init(layout.log_x, layout.log_y, layout.log_w, layout.log_h, palette::PANEL);
 
     // ---- CPU ---------------------------------------------------------------------
     let info = gfx::with_display(|d| d.info()).unwrap();
@@ -131,7 +133,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         assert_eq!(sum, 499_500);
     }
     step_ok("Kernel heap", format_args!("{} MiB at {:#x} (Vec/Box/String ready)", allocator::heap_size() >> 20, allocator::HEAP_START));
-    boot_screen::progress(&layout, 30, 55);
+    boot_screen::progress(&layout, 30, 45);
+    // draw the most used letters now, so the desktop never waits for them
+    let t = time::rdtsc();
+    font::prewarm();
+    serial_println!("font: glyph cache warmed in {} ms", time::ticks_to_us(time::rdtsc() - t) / 1000);
+    boot_screen::progress(&layout, 45, 55);
 
     // ---- devices & services ------------------------------------------------------
     keyboard::init();
@@ -180,7 +187,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     );
     boot_screen::footer(&layout, text.as_str(), palette::OK);
     sound::boot_chime();
-    time::sleep_ms(1200);
+    boot_screen::finish(&layout, 700);
 
     // ---- start the processes -----------------------------------------------------
     task::spawn_kernel("desktop", 8, desktop::run);

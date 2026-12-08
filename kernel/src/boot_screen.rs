@@ -1,141 +1,168 @@
-//! The Ferrum boot screen: a periodic-table style "Fe" tile (iron, element 26),
-//! the title, a progress bar and the boot log panel.
+//! The boot screen: black, the Ferrum mark, and a ring of dots chasing each
+//! other while the kernel starts (the detailed boot log goes to the serial port).
+//!
+//! Until the heap exists nothing can be drawn with the TrueType font, so the
+//! first steps only clear the screen; the mark fades in as soon as the heap is up.
 
-use crate::gfx::{self, palette, Color, Display, FontSize};
+use crate::canvas::Canvas;
+use crate::font::{self, Weight};
+use crate::gfx::{self, palette, Color};
 use crate::time;
-
-const TILE: usize = 150;
+use alloc::boxed::Box;
+use core::sync::atomic::{AtomicU64, Ordering};
+use spin::Mutex;
 
 pub struct Layout {
-    pub tile_x: usize,
-    pub tile_y: usize,
-    pub bar_x: usize,
-    pub bar_y: usize,
-    pub bar_w: usize,
-    pub log_x: usize,
-    pub log_y: usize,
-    pub log_w: usize,
-    pub log_h: usize,
-    pub footer_y: usize,
+    w: usize,
+    h: usize,
 }
 
-const BAR_H: usize = 6;
+/// The off-screen picture of the boot screen (created once the heap is ready).
+static FRAME: Mutex<Option<Box<Canvas>>> = Mutex::new(None);
+/// tick of the first animation frame (spinner phase)
+static T0: AtomicU64 = AtomicU64::new(0);
 
-pub fn layout(d: &Display) -> Layout {
-    let (w, h) = (d.width(), d.height());
-    let tile_x = (w - TILE) / 2;
-    let tile_y = h / 12;
-    let bar_w = (w * 2 / 5).max(300).min(w - 40);
-    let bar_y = tile_y + TILE + 110;
-    let log_w = (w * 3 / 5).max(500).min(w - 40);
-    let log_y = bar_y + 36;
-    Layout {
-        tile_x,
-        tile_y,
-        bar_x: (w - bar_w) / 2,
-        bar_y,
-        bar_w,
-        log_x: (w - log_w) / 2,
-        log_y,
-        log_w,
-        log_h: h.saturating_sub(log_y + 60),
-        footer_y: h - 34,
-    }
-}
+const TILE: usize = 124;
+const SPIN_R: isize = 22;
 
-/// Paints the background and fades the Fe tile + title in.
+/// Clears the screen to black.
 pub fn draw_intro() -> Option<Layout> {
-    let l = gfx::with_display(|d| {
-        d.vertical_gradient(palette::BG_TOP, palette::BG_BOTTOM);
-        layout(d)
-    })?;
-
-    // Fade the tile in over ~300 ms.
-    const STEPS: u8 = 12;
-    for step in 1..=STEPS {
-        let t = (step as u16 * 255 / STEPS as u16) as u8;
-        gfx::with_display(|d| draw_tile(d, &l, t));
-        time::sleep_ms(25);
-    }
-
     gfx::with_display(|d| {
-        let w = d.width();
-        let title = "F E R R U M   O S";
-        let ty = l.tile_y + TILE + 22;
-        let tw = Display::text_width(title, FontSize::Large, true, 1);
-        let bg = d.background_at(ty);
-        d.draw_text((w - tw) / 2, ty, title, FontSize::Large, true, palette::TEXT, bg, 1);
-
-        let tag = "forged in Rust  -  a real kernel, not a simulation";
-        let gy = ty + 44;
-        let gw = Display::text_width(tag, FontSize::Small, false, 1);
-        let bg = d.background_at(gy);
-        d.draw_text((w - gw) / 2, gy, tag, FontSize::Small, false, palette::IRON, bg, 1);
-
-        // empty progress bar track
-        d.fill_round_rect(l.bar_x, l.bar_y, l.bar_w, BAR_H, 3, palette::PANEL);
-    });
-    Some(l)
+        let (w, h) = (d.width(), d.height());
+        d.fill_rect(0, 0, w, h, Color::rgb(0, 0, 0));
+        Layout { w, h }
+    })
 }
 
-/// The periodic-table tile, blended from the background by `t` (0..=255).
-fn draw_tile(d: &mut Display, l: &Layout, t: u8) {
-    let bg = d.background_at(l.tile_y + TILE / 2);
-    let top = bg.mix(palette::EMBER, t);
-    let bottom = bg.mix(palette::RUST_DARK, t);
-    d.fill_round_rect_with(l.tile_x, l.tile_y, TILE, TILE, 18, |_, dy| {
-        top.mix(bottom, (dy * 255 / TILE) as u8)
-    });
+fn tile_pos(l: &Layout) -> (isize, isize) {
+    ((l.w as isize - TILE as isize) / 2, l.h as isize * 34 / 100)
+}
 
-    let ink = bg.mix(Color::hex(0xfff4ea), t);
-    let shade_at = |dy: usize| top.mix(bottom, (dy * 255 / TILE) as u8);
+fn spinner_center(l: &Layout) -> (isize, isize) {
+    (l.w as isize / 2, l.h as isize * 74 / 100)
+}
 
-    // atomic number (top-left) and mass (bottom)
-    d.draw_text(l.tile_x + 12, l.tile_y + 10, "26", FontSize::Small, true, ink, shade_at(18), 1);
+/// Paints the mark (iron tile + name) at opacity `a` into the frame.
+fn draw_mark(c: &mut Canvas, l: &Layout, a: u8) {
+    let (tx, ty) = tile_pos(l);
+    // the tile: a true vertical gradient with rounded corners, like the app icons
+    let mut tile = Canvas::new(TILE, TILE, palette::EMBER);
+    tile.vline_gradient(0, 0, TILE, TILE, Color::hex(0xffa24c), Color::hex(0xc2471a));
+    tile.rrect(4, 3, TILE - 8, TILE / 2, 24, Color::rgb(255, 255, 255), 22);
+    let ink = Color::hex(0xfff4ea);
+    font::draw(&mut tile, 12, 8, "26", 15, Weight::Semibold, ink);
+    let fw = font::width("Fe", 64, Weight::Semibold) as isize;
+    font::draw(&mut tile, (TILE as isize - fw) / 2, 22, "Fe", 64, Weight::Semibold, ink);
     let mass = "55.845";
-    let mw = Display::text_width(mass, FontSize::Small, false, 1);
-    d.draw_text(
-        l.tile_x + (TILE - mw) / 2,
-        l.tile_y + TILE - 28,
-        mass,
-        FontSize::Small,
-        false,
-        ink,
-        shade_at(TILE - 20),
-        1,
-    );
+    let mw = font::width(mass, 13, Weight::Regular) as isize;
+    font::draw(&mut tile, (TILE as isize - mw) / 2, TILE as isize - 26, mass, 13, Weight::Regular, ink);
+    c.fill_rect(tx, ty, TILE, TILE, Color::rgb(0, 0, 0));
+    crate::ui::blit_rounded(c, &tile, tx, ty, 28);
 
-    // big "Fe" symbol (32 px font scaled 2x)
-    let sym = "Fe";
-    let sw = Display::text_width(sym, FontSize::Large, true, 2);
-    // blend each pixel row into the tile's gradient, so no flat box shows behind it
-    let sym_y = 38;
-    let mut cx = l.tile_x + (TILE - sw) / 2;
-    for ch in sym.chars() {
-        cx += d.draw_char_on(cx, l.tile_y + sym_y, ch, FontSize::Large, true, ink, 2, &|dy| shade_at(sym_y + dy));
+    let name = "Ferrum";
+    let nw = font::width(name, 40, Weight::Light) as isize;
+    font::draw(c, (l.w as isize - nw) / 2, ty + TILE as isize + 34, name, 40, Weight::Light, Color::hex(0xf2f2f2));
+    // fade: cover the mark with black at (255 - a)
+    if a < 255 {
+        c.blend_rect(tx - 200, ty - 10, TILE + 400, TILE + 110, Color::rgb(0, 0, 0), 255 - a);
     }
 }
 
-/// Fills the progress bar to `percent`, animating from `from_percent`.
+/// One frame of the spinner: six dots running around a circle, bunching up
+/// at the bottom and spreading out at the top.
+fn draw_spinner(c: &mut Canvas, l: &Layout, now: u64) {
+    let (cx, cy) = spinner_center(l);
+    let pad = SPIN_R + 8;
+    c.fill_rect(cx - pad, cy - pad, (2 * pad) as usize, (2 * pad) as usize, Color::rgb(0, 0, 0));
+    const PERIOD: u64 = 2200;
+    let t = now.saturating_sub(T0.load(Ordering::Relaxed));
+    for i in 0..6u64 {
+        let local = (t + PERIOD - i * 110) % PERIOD; // each dot starts a little later
+        // ease-in-out over the period: slow at the top, fast through the bottom
+        let p = local as f32 / PERIOD as f32;
+        let e = if p < 0.5 { 2.0 * p * p } else { 1.0 - 2.0 * (1.0 - p) * (1.0 - p) };
+        let ang = e * 2.0 * core::f32::consts::PI;
+        let (s, co) = (crate::ui::sin(ang), crate::ui::sin(ang + core::f32::consts::FRAC_PI_2));
+        let x = cx + (s * SPIN_R as f32) as isize;
+        let y = cy - (co * SPIN_R as f32) as isize;
+        c.disc(x, y, 3, Color::hex(0xf2f2f2), 255);
+    }
+}
+
+fn blit(l: &Layout, c: &Canvas, x: isize, y: isize, w: usize, h: usize) {
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    gfx::with_display(|d| d.blit(c, x0, y0, w.min(l.w - x0), h.min(l.h - y0)));
+}
+
+/// Called once the kernel heap works: create the frame and fade the mark in.
+fn ensure_frame(l: &Layout) {
+    if FRAME.lock().is_some() || crate::allocator::heap_size() == 0 {
+        return;
+    }
+    let mut c = Box::new(Canvas::new(l.w, l.h, Color::rgb(0, 0, 0)));
+    T0.store(now_ms(), Ordering::Relaxed);
+    let (tx, ty) = tile_pos(l);
+    for step in 1..=10u32 {
+        c.fill_rect(tx - 200, ty - 10, TILE + 400, TILE + 110, Color::rgb(0, 0, 0));
+        draw_mark(&mut c, l, (step * 255 / 10) as u8);
+        blit(l, &c, tx - 200, ty - 10, TILE + 400, TILE + 110);
+        time::sleep_ms(24);
+    }
+    *FRAME.lock() = Some(c);
+}
+
+/// Boot progress went from `from_percent` to `percent`: keep the spinner
+/// turning for a moment proportional to the step.
 pub fn progress(l: &Layout, from_percent: usize, percent: usize) {
-    for p in from_percent..=percent {
-        let filled = l.bar_w * p / 100;
-        gfx::with_display(|d| {
-            d.fill_round_rect_with(l.bar_x, l.bar_y, filled.max(BAR_H), BAR_H, 3, |dx, _| {
-                palette::RUST.mix(palette::EMBER, (dx * 255 / l.bar_w.max(1)) as u8)
-            });
-        });
-        time::sleep_ms(6);
+    ensure_frame(l);
+    let mut g = FRAME.lock();
+    let Some(c) = g.as_mut() else { return };
+    let (cx, cy) = spinner_center(l);
+    let frames = (percent.saturating_sub(from_percent) * 2).max(4);
+    for _ in 0..frames {
+        let now = now_ms();
+        draw_spinner(c, l, now);
+        blit(l, c, cx - SPIN_R - 8, cy - SPIN_R - 8, 2 * SPIN_R as usize + 16, 2 * SPIN_R as usize + 16);
+        time::sleep_ms(14);
     }
 }
 
-/// Bottom line: big boot-time readout.
-pub fn footer(l: &Layout, text: &str, color: Color) {
-    gfx::with_display(|d| {
-        let w = d.width();
-        let bg = d.background_at(l.footer_y);
-        d.fill_rect(0, l.footer_y, w, 26, bg);
-        let tw = Display::text_width(text, FontSize::Medium, true, 1);
-        d.draw_text((w - tw) / 2, l.footer_y, text, FontSize::Medium, true, color, bg, 1);
-    });
+/// Last line: how long the kernel took to start, small and quiet at the bottom.
+pub fn footer(l: &Layout, text: &str, _color: Color) {
+    let mut g = FRAME.lock();
+    let Some(c) = g.as_mut() else { return };
+    let tw = font::width(text, 14, Weight::Regular) as isize;
+    let y = l.h as isize - 56;
+    font::draw(c, (l.w as isize - tw) / 2, y, text, 14, Weight::Regular, Color::hex(0x8a8f98));
+    blit(l, c, 0, y, l.w, 24);
+}
+
+/// Keeps the spinner going for `ms`, then fades the whole screen to black.
+pub fn finish(l: &Layout, ms: u64) {
+    let mut g = FRAME.lock();
+    let Some(c) = g.as_mut() else { return };
+    let (cx, cy) = spinner_center(l);
+    let end = now_ms() + ms;
+    while now_ms() < end {
+        draw_spinner(c, l, now_ms());
+        blit(l, c, cx - SPIN_R - 8, cy - SPIN_R - 8, 2 * SPIN_R as usize + 16, 2 * SPIN_R as usize + 16);
+        time::sleep_ms(14);
+    }
+    // fade out: darken the picture in a few steps
+    for _ in 0..6 {
+        for p in c.px.iter_mut() {
+            *p = (*p >> 1) & 0x7f7f7f;
+        }
+        blit(l, c, 0, 0, l.w, l.h);
+        time::sleep_ms(16);
+    }
+    gfx::with_display(|d| d.fill_rect(0, 0, l.w, l.h, Color::rgb(0, 0, 0)));
+    *g = None;
+}
+
+/// Milliseconds since power-on, from the CPU's time-stamp counter (timer
+/// interrupts are not running yet while the kernel boots).
+fn now_ms() -> u64 {
+    time::uptime_us() / 1000
 }

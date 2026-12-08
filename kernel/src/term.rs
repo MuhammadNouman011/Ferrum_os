@@ -63,7 +63,7 @@ impl Terminal {
                 let (x, y) = self.cell_xy(self.cx, self.cy);
                 self.canvas.fill_rect(x, y, Self::cell_w(), LINE_H, BG);
                 let mut b = [0u8; 4];
-                self.canvas.text(x, y + 1, ch.encode_utf8(&mut b), SIZE, false, self.fg);
+                self.canvas.mono_text(x, y + 1, ch.encode_utf8(&mut b), SIZE, false, self.fg);
                 self.cx += 1;
             }
         }

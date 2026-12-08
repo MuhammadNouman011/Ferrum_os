@@ -846,6 +846,12 @@ fn dechunk(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// GET `path` from the gateway helper on the host (e.g. "/ai?q=...").
+pub fn gateway_get(path: &str) -> Result<(u16, Vec<u8>), NetError> {
+    let (status, _, body) = http_once(GATEWAY, GATEWAY_PORT, "localhost:8090", path, &|_| {})?;
+    Ok((status, body))
+}
+
 pub fn gateway_alive() -> bool {
     TcpConn::connect(GATEWAY, GATEWAY_PORT, 800).is_ok()
 }

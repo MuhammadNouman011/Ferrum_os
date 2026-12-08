@@ -2,12 +2,13 @@
 //!
 //!   tokenizer -> tags, text and entities (&amp; &nbsp; &#8217; ...)
 //!   builder   -> a flat list of styled inline items and block breaks
-//!   layout    -> word-wrapped lines for a given width (monospace fonts)
+//!   layout    -> word-wrapped lines for a given width (proportional font)
 //!
 //! Supported: headings, paragraphs, links, lists, bold/italic, <pre>/<code>,
 //! <hr>, <br>, blockquote, tables (as rows), <img alt>, forms (shown as text),
 //! <title>. Scripts and styles are skipped.
 
+use crate::font::Weight;
 use crate::gfx::FontSize;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -39,8 +40,15 @@ pub struct Page {
     pub forms: Vec<(String, String)>,
 }
 
-/// Replaces characters our bitmap font lacks with ASCII look-alikes.
+/// Keeps characters the UI font can draw (Latin, typographic quotes and dashes);
+/// replaces the rest with ASCII look-alikes or '?'.
 pub fn ascii_fold(c: char) -> char {
+    if c == '\u{a0}' || ('\u{2000}'..='\u{200b}').contains(&c) || c == '\u{202f}' {
+        return ' ';
+    }
+    if crate::font::has_glyph(c) {
+        return c;
+    }
     match c {
         '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{2032}' => '\'',
         '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2033}' | '\u{ab}' | '\u{bb}' => '"',
@@ -210,9 +218,27 @@ pub fn parse(html: &str) -> Page {
                 i = html[i..].find("-->").map(|e| i + e + 3).unwrap_or(bytes.len());
                 continue;
             }
-            let end = match html[i..].find('>') {
-                Some(e) => i + e,
-                None => break,
+            // find the closing '>' but skip any inside quoted attribute values
+            // (Wikipedia puts JSON with '>' in data-mw attributes)
+            let end = {
+                let mut j = i + 1;
+                let mut quote = 0u8;
+                while j < bytes.len() {
+                    let b = bytes[j];
+                    if quote != 0 {
+                        if b == quote { quote = 0; }
+                    } else if b == b'"' || b == b'\'' {
+                        // only a quote right after '=' (optionally spaced) opens a value
+                        let mut k = j;
+                        while k > i && bytes[k - 1] == b' ' { k -= 1; }
+                        if k > i && bytes[k - 1] == b'=' { quote = b; }
+                    } else if b == b'>' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j >= bytes.len() { break; }
+                j
             };
             let tag = &html[i + 1..end];
             i = end + 1;
@@ -389,6 +415,8 @@ pub fn parse(html: &str) -> Page {
 
 pub struct Span {
     pub x: usize,
+    /// width in pixels
+    pub w: usize,
     pub text: String,
     pub style: Style,
 }
@@ -404,6 +432,33 @@ pub fn font_for(st: &Style) -> FontSize {
     if st.heading == 1 || st.heading == 2 { FontSize::Medium } else { FontSize::Small }
 }
 
+/// Body text size of the browser (px). Pages are set like a reading view.
+pub const BODY_PX: u16 = 16;
+
+/// Pixel size and weight of a span's font.
+pub fn font_px(st: &Style) -> (u16, Weight) {
+    match st.heading {
+        1 => (30, Weight::Semibold),
+        2 => (23, Weight::Semibold),
+        3 => (19, Weight::Semibold),
+        _ if st.bold => (BODY_PX, Weight::Semibold),
+        _ if st.mono => (BODY_PX - 1, Weight::Regular),
+        _ => (BODY_PX, Weight::Regular),
+    }
+}
+
+/// Height of a line of text in this style (font size plus leading).
+pub fn line_h(st: &Style) -> usize {
+    let (px, _) = font_px(st);
+    if st.heading > 0 { px as usize * 13 / 10 + 6 } else { px as usize * 16 / 10 }
+}
+
+/// Width of `text` drawn in style `st`.
+pub fn span_width(text: &str, st: &Style) -> usize {
+    let (px, w) = font_px(st);
+    crate::font::width(text, px, w)
+}
+
 /// Lays the page out for a content area `width` pixels wide.
 pub fn layout(page: &Page, width: usize) -> (Vec<Line>, usize) {
     let mut lines: Vec<Line> = Vec::new();
@@ -411,7 +466,7 @@ pub fn layout(page: &Page, width: usize) -> (Vec<Line>, usize) {
     let mut x = 0usize;
     let mut y = 0usize;
     let mut indent = 0usize;
-    let small_h = FontSize::Small.height() + 4;
+    let small_h = line_h(&Style::default());
 
     fn finish(lines: &mut Vec<Line>, cur: &mut Line, y: &mut usize, min_h: usize) {
         let h = if cur.height == 0 { min_h } else { cur.height };
@@ -428,7 +483,7 @@ pub fn layout(page: &Page, width: usize) -> (Vec<Line>, usize) {
                     finish(&mut lines, &mut cur, &mut y, small_h);
                 }
                 if *gap {
-                    y += small_h / 2;
+                    y += small_h * 6 / 10;
                 }
                 indent = 0;
                 x = 0;
@@ -442,25 +497,23 @@ pub fn layout(page: &Page, width: usize) -> (Vec<Line>, usize) {
                 x = 0;
             }
             Item::Bullet(depth, num) => {
-                indent = *depth as usize * 22;
+                indent = *depth as usize * 26;
                 x = indent;
                 let mark = match num {
                     Some(n) => alloc::format!("{n}."),
-                    None => String::from(if *depth % 2 == 1 { "*" } else { "-" }),
+                    None => String::from(if *depth % 2 == 1 { "•" } else { "–" }),
                 };
-                let w = mark.len() * FontSize::Small.width();
-                cur.spans.push(Span { x: x.saturating_sub(w + 6), text: mark, style: Style::default() });
+                let w = span_width(&mark, &Style::default());
+                cur.spans.push(Span { x: x.saturating_sub(w + 8), w, text: mark, style: Style::default() });
                 cur.height = cur.height.max(small_h);
             }
             Item::Text(text, st) => {
-                let font = font_for(st);
-                let cw = font.width();
-                let lh = font.height() + if st.heading > 0 { 8 } else { 4 };
-                let base_x = if st.quote { 18 } else { 0 };
+                let lh = line_h(st);
+                let base_x = if st.quote { 20 } else { 0 };
                 if x < base_x {
                     x = base_x;
                 }
-                // word wrap, keeping spaces attached
+                // word wrap, keeping spaces attached to the word before them
                 let mut word_start = 0;
                 let tb = text.as_bytes();
                 let mut pos = 0;
@@ -470,34 +523,39 @@ pub fn layout(page: &Page, width: usize) -> (Vec<Line>, usize) {
                         let piece_end = if at_end { pos } else { pos + 1 };
                         let piece = &text[word_start..piece_end];
                         if !piece.is_empty() {
-                            let pw = piece.len() * cw;
+                            let pw = span_width(piece.trim_end(), st);
                             if x + pw > width && x > indent.max(base_x) && !piece.trim().is_empty() {
                                 finish(&mut lines, &mut cur, &mut y, small_h);
                                 x = indent.max(base_x);
                             }
-                            // very long words (URLs) are cut
                             let mut p = piece;
                             if x == indent.max(base_x) {
                                 p = p.trim_start();
                             }
+                            // very long words (URLs) are cut to the line
                             while !p.is_empty() {
-                                let room = (width.saturating_sub(x) / cw).max(1);
-                                let take = p.len().min(room);
-                                let mut cut = take;
-                                while !p.is_char_boundary(cut) {
-                                    cut -= 1;
+                                let mut cut = p.len();
+                                while cut > 1 && x + span_width(&p[..cut], st) > width + 4 {
+                                    cut = (cut * 3 / 4).max(1);
+                                    while cut > 0 && !p.is_char_boundary(cut) {
+                                        cut -= 1;
+                                    }
                                 }
                                 if cut == 0 {
                                     break;
                                 }
                                 let (a, b) = p.split_at(cut);
-                                // merge with the previous span if same style
+                                let aw = span_width(a, st);
+                                // merge with the previous span if it has the same style
                                 match cur.spans.last_mut() {
-                                    Some(last) if last.style == *st && last.x + last.text.len() * cw == x => last.text.push_str(a),
-                                    _ => cur.spans.push(Span { x, text: String::from(a), style: *st }),
+                                    Some(last) if last.style == *st && last.x + last.w == x => {
+                                        last.text.push_str(a);
+                                        last.w += aw;
+                                    }
+                                    _ => cur.spans.push(Span { x, w: aw, text: String::from(a), style: *st }),
                                 }
                                 cur.height = cur.height.max(lh);
-                                x += a.len() * cw;
+                                x += aw;
                                 p = b;
                                 if !p.is_empty() {
                                     finish(&mut lines, &mut cur, &mut y, small_h);

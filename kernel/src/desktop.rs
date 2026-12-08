@@ -7,6 +7,7 @@
 
 use crate::apps::{self, App};
 use crate::canvas::Canvas;
+use crate::font::{self, Weight};
 use crate::gfx::{self, palette, Color, FontSize};
 use crate::keyboard::{self, Key, Target};
 use crate::ui::{self, Icon};
@@ -15,13 +16,17 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub const TITLE_H: usize = 36;
-pub const TOPBAR_H: usize = 30;
-/// Space reserved at the bottom of the screen for the dock.
-pub const TASKBAR_H: usize = 84;
-const DOCK_TILE: usize = 48;
-const DOCK_GAP: usize = 14;
-const WIN_R: usize = 12;
+pub const TITLE_H: usize = 40;
+/// The desktop has no top bar any more: everything lives in the taskbar.
+pub const TOPBAR_H: usize = 0;
+/// Height of the taskbar at the bottom of the screen.
+pub const TASKBAR_H: usize = 52;
+/// taskbar slot (hover square) and icon size
+const SLOT: usize = 44;
+const ICON: usize = 30;
+const WIN_R: usize = 8;
+/// width of a caption button (minimise, maximise, close)
+const CAP_W: usize = 46;
 
 static XRAY: AtomicBool = AtomicBool::new(false);
 /// Requests from other processes (the shell) to open windows.
@@ -178,14 +183,17 @@ impl Window {
         !self.minimized && ui::inside(px, py, self.x, self.y, self.w(), self.h())
     }
     /// Centre of the close (red) and minimise (yellow) buttons.
+    /// Centres of the caption buttons, right to left: close, maximise, minimise.
     fn close_button(&self) -> (isize, isize) {
-        (self.x + 22, self.y + TITLE_H as isize / 2)
-    }
-    fn min_button(&self) -> (isize, isize) {
-        (self.x + 44, self.y + TITLE_H as isize / 2)
+        (self.x + self.w() as isize - CAP_W as isize / 2, self.y + TITLE_H as isize / 2)
     }
     fn max_button(&self) -> (isize, isize) {
-        (self.x + 66, self.y + TITLE_H as isize / 2)
+        let (x, y) = self.close_button();
+        (x - CAP_W as isize, y)
+    }
+    fn min_button(&self) -> (isize, isize) {
+        let (x, y) = self.close_button();
+        (x - 2 * CAP_W as isize, y)
     }
 }
 
@@ -208,13 +216,18 @@ enum Power {
 }
 
 const POWER: [(&str, Power); 4] = [
-    ("X-Ray  F2", Power::XRay),
+    ("X-Ray", Power::XRay),
     ("Lock", Power::Lock),
     ("Restart", Power::Reboot),
     ("Shut down", Power::Shutdown),
 ];
-const LAUNCH_W: usize = 600;
-const LAUNCH_H: usize = 500;
+const LAUNCH_W: usize = 640;
+const LAUNCH_H: usize = 560;
+const LAUNCH_COLS: usize = 6;
+const CELL_W: usize = 96;
+const CELL_H: usize = 88;
+/// the start menu's account and power row
+const FOOT_H: usize = 66;
 
 /// Where the press that is currently held began.
 #[derive(Clone, Copy)]
@@ -252,9 +265,9 @@ pub struct Desktop {
     /// pixels of the dock area (rows from `dock_strip_top` down) when nothing covers it
     dock_cache: Vec<u32>,
     dock_key: u64,
-    /// the top bar as drawn over the background
-    top_cache: Canvas,
-    top_key: u64,
+    /// screen fades in from black after boot and after signing in
+    fade_from: u64,
+    was_locked: bool,
     /// pixels under the mouse cursor, so moving it only touches a tiny area
     cursor_save: Vec<u32>,
     cursor_rect: (usize, usize, usize, usize),
@@ -277,7 +290,7 @@ const MENU: [(&str, Icon); 7] = [
     ("X-Ray mode", Icon::Monitor),
     ("Lock screen", Icon::Security),
 ];
-const MENU_W: usize = 236;
+const MENU_W: usize = 240;
 const MENU_ROW: usize = 36;
 
 /// Frame-time profile (TSC cycles per stage), printed to the serial port.
@@ -333,8 +346,8 @@ pub fn run() {
         bg_key: u64::MAX,
         dock_cache: Vec::new(),
         dock_key: u64::MAX,
-        top_cache: Canvas::new(w, TOPBAR_H, palette::BG_TOP),
-        top_key: u64::MAX,
+        fade_from: interrupts::ticks(),
+        was_locked: true,
         cursor_save: Vec::new(),
         cursor_rect: (0, 0, 0, 0),
         acted: false,
@@ -383,10 +396,11 @@ pub fn run() {
         // the game and X-Ray animate at ~30 fps, the System Monitor at 10 fps
         let animating = d.windows.iter().any(|w| start.saturating_sub(w.born) < ANIM_MS + 40)
             || d.windows.iter().any(|w| !w.minimized && w.app.wants_frames())
-            || d.locked;
-        let interval = if d.drag.is_some() {
-            16
-        } else if animating || XRAY.load(Ordering::Relaxed) || visible(AppKind::Game) {
+            || d.locked
+            || d.fading();
+        let interval = if d.drag.is_some() || visible(AppKind::Game) {
+            16 // the game runs at 60 frames per second
+        } else if animating || XRAY.load(Ordering::Relaxed) {
             33
         } else if visible(AppKind::Monitor) {
             100
@@ -507,11 +521,10 @@ impl Desktop {
             }
             None => {
                 w.restore = Some((w.x, w.y, w.content.w, w.content.h));
-                let pad = 8;
-                w.x = pad;
-                w.y = TOPBAR_H as isize + pad;
-                let cw = sw - 2 * pad as usize;
-                let ch = sh - TOPBAR_H - TASKBAR_H - TITLE_H - 2 * pad as usize + 6;
+                w.x = 0;
+                w.y = TOPBAR_H as isize;
+                let cw = sw;
+                let ch = sh - TOPBAR_H - TASKBAR_H - TITLE_H;
                 w.content = Canvas::new(cw, ch, ui::WIN_BG);
             }
         }
@@ -725,11 +738,13 @@ impl Desktop {
                 let (cx, cy) = w.close_button();
                 let (nx, ny) = w.min_button();
                 let (zx, zy) = w.max_button();
-                if (mx - cx).abs() <= 8 && (my - cy).abs() <= 8 {
+                let half = CAP_W as isize / 2;
+                let on = |bx: isize, by: isize| (mx - bx).abs() < half && (my - by).abs() <= TITLE_H as isize / 2;
+                if on(cx, cy) {
                     self.close(top);
-                } else if (mx - nx).abs() <= 8 && (my - ny).abs() <= 8 {
+                } else if on(nx, ny) {
                     self.minimize(top);
-                } else if (mx - zx).abs() <= 8 && (my - zy).abs() <= 8 {
+                } else if on(zx, zy) {
                     self.toggle_maximize(top);
                 } else {
                     // double-click the title bar to maximise / restore
@@ -799,28 +814,24 @@ impl Desktop {
     }
 
     fn dock_rect(&self) -> (isize, isize, usize, usize) {
-        let n = self.dock_slots();
-        let w = n * DOCK_TILE + (n - 1) * DOCK_GAP + 2 * 16 + 14; // +14: separator after launcher
-        let h = DOCK_TILE + 22;
-        let x = (self.w as isize - w as isize) / 2;
-        let y = (self.h - h - 10) as isize;
-        (x, y, w, h)
+        (0, (self.h - TASKBAR_H) as isize, self.w, TASKBAR_H)
     }
 
-    /// Left edge of dock slot `i` (slot 0 is the launcher).
+    /// Left edge of taskbar slot `i` (slot 0 is the start button); the row is centred.
     fn dock_slot_x(&self, i: usize) -> isize {
-        let (x, ..) = self.dock_rect();
-        x + 16 + (i * (DOCK_TILE + DOCK_GAP)) as isize + if i > 0 { 14 } else { 0 }
+        let n = self.dock_slots();
+        let row = n * SLOT + (n - 1) * 4;
+        (self.w as isize - row as isize) / 2 + (i * (SLOT + 4)) as isize
     }
 
     fn dock_hit(&self, mx: isize, my: isize) -> Option<usize> {
-        let (dx, dy, dw, dh) = self.dock_rect();
-        if !ui::inside(mx, my, dx, dy - 12, dw, dh + 12) {
+        let (_, dy, _, dh) = self.dock_rect();
+        if my < dy || my >= dy + dh as isize {
             return None;
         }
         (0..self.dock_slots()).find(|&i| {
             let sx = self.dock_slot_x(i);
-            mx >= sx - DOCK_GAP as isize / 2 && mx < sx + (DOCK_TILE + DOCK_GAP / 2) as isize
+            mx >= sx && mx < sx + SLOT as isize
         })
     }
 
@@ -847,9 +858,15 @@ impl Desktop {
     fn compose(&mut self) {
         let mut t = time::rdtsc();
         ui::HAND.store(false, Ordering::Relaxed);
+        let now = interrupts::ticks();
+        if self.was_locked && !self.locked {
+            self.fade_from = now;
+        }
+        self.was_locked = self.locked;
         if self.locked {
             self.screen.px.copy_from_slice(&self.wallpaper.px);
             self.draw_lock_screen();
+            self.fade(now);
             self.put_cursor();
             return;
         }
@@ -929,25 +946,6 @@ impl Desktop {
             }
         }
 
-        // layer 4: the top bar, cached until the second, focus or menu changes
-        let tkey = bg_key
-            ^ (self.focused().map(|k| k as u64 + 1).unwrap_or(0) << 40)
-            ^ ((self.launcher_open as u64) << 50);
-        if tkey != self.top_key || self.top_cache.w != self.w {
-            let mut strip = core::mem::replace(&mut self.top_cache, Canvas::new(0, 0, palette::BG_TOP));
-            if strip.w != self.w || strip.h != TOPBAR_H {
-                strip = Canvas::new(self.w, TOPBAR_H, palette::BG_TOP);
-            }
-            strip.px.copy_from_slice(&self.bg.px[..self.w * TOPBAR_H]);
-            self.draw_topbar(&mut strip);
-            self.top_cache = strip;
-            self.top_key = tkey;
-        }
-        self.screen.px[..self.w * TOPBAR_H].copy_from_slice(&self.top_cache.px);
-        if my < TOPBAR_H as isize && mx < 140 {
-            ui::HAND.store(true, Ordering::Relaxed);
-        }
-
         if !dock_free {
             self.draw_dock();
         }
@@ -965,14 +963,31 @@ impl Desktop {
         if XRAY.load(Ordering::Relaxed) {
             self.xray.draw(&mut self.screen);
         }
+        self.fade(now);
         self.put_cursor();
         perf_add(5, t);
+    }
+
+    /// Fade from black: 600 ms after boot, 300 ms after signing in.
+    fn fade(&mut self, now: u64) {
+        const MS: u64 = 450;
+        let age = now.saturating_sub(self.fade_from);
+        if age < MS {
+            let t = (MS - age) as u32 * 255 / MS as u32; // 255 -> 0
+            let a = (t * t / 255) as u8;
+            self.screen.blend_rect(0, 0, self.w, self.h, Color::rgb(0, 0, 0), a);
+        }
+    }
+
+    /// True while a fade is still running.
+    fn fading(&self) -> bool {
+        interrupts::ticks().saturating_sub(self.fade_from) < 500
     }
 
     /// First screen row of the dock area (its tooltip and shadow included).
     fn dock_strip_top(&self) -> usize {
         let (_, dy, _, _) = self.dock_rect();
-        (dy - 50).max(0) as usize
+        (dy - 44).max(0) as usize
     }
 
     /// Everything the dock's picture depends on.
@@ -980,9 +995,12 @@ impl Desktop {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let hover = if self.launcher_open { None } else { self.dock_hit(mx, my) };
-        let mut k = self.theme as u64;
-        k = k * 64 + hover.map(|h| h as u64 + 1).unwrap_or(0);
-        k = k * 64 + self.focused().map(|f| f as u64 + 1).unwrap_or(0);
+        // seconds (clock, CPU load) | theme | start open | hovered slot | focused app
+        let mut k = (time::uptime_us() / 1_000_000) << 24;
+        k |= (self.theme as u64) << 16 | (self.launcher_open as u64) << 15;
+        k |= hover.map(|h| h as u64 + 1).unwrap_or(0) << 8;
+        k |= self.focused().map(|f| f as u64 + 1).unwrap_or(0);
+        k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for (i, kind) in AppKind::ALL.iter().enumerate() {
             if self.windows.iter().any(|w| w.kind == *kind) {
                 k ^= 1 << (20 + i);
@@ -1047,166 +1065,133 @@ impl Desktop {
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let h = MENU.len() * MENU_ROW + 12;
         let s = &mut self.screen;
-        s.shadow(x, y, MENU_W, h, 12, 18, 130);
-        s.rrect(x, y, MENU_W, h, 12, Color::hex(0x161922), 246);
-        s.rrect_outline(x, y, MENU_W, h, 12, ui::WHITE, 34);
+        flyout(s, x, y, MENU_W, h, 10);
         for (i, (label, icon)) in MENU.iter().enumerate() {
             let iy = y + 6 + (i * MENU_ROW) as isize;
-            if ui::inside(mx, my, x + 6, iy, MENU_W - 12, MENU_ROW) {
-                s.rrect(x + 6, iy, MENU_W - 12, MENU_ROW, 8, ui::accent(), 110);
+            if ui::inside(mx, my, x + 5, iy, MENU_W - 10, MENU_ROW) {
+                s.rrect(x + 5, iy + 1, MENU_W - 10, MENU_ROW - 2, 6, ui::WHITE, 18);
                 ui::HAND.store(true, Ordering::Relaxed);
             }
-            ui::icon(s, x + 14, iy + 6, 24, *icon);
-            s.text(x + 48, iy + 9, label, FontSize::Small, false, ui::WHITE);
+            ui::icon(s, x + 14, iy + 8, 20, *icon);
+            font::draw(s, x + 46, iy + 8, label, 14, Weight::Regular, ui::TEXT);
             if i == 2 || i == 5 {
-                s.fill_rect(x + 14, iy + MENU_ROW as isize, MENU_W - 28, 1, Color::hex(0x2c3140));
+                s.fill_rect(x + 12, iy + MENU_ROW as isize + 1, MENU_W - 24, 1, ui::HAIRLINE);
             }
         }
     }
 
     fn draw_lock_screen(&mut self) {
         let (w, h) = (self.w, self.h);
+        let now = interrupts::ticks();
         let s = &mut self.screen;
-        s.blend_rect(0, 0, w, h, Color::rgb(0, 0, 0), 90);
+        // dim the wallpaper; deeper towards the bottom where the sign-in sits
+        s.vgradient_blend(0, 0, w, h, Color::rgb(0, 0, 0), 70, 150);
         let (hh, mm, _) = time::rtc_time();
         let clock = alloc::format!("{hh:02}:{mm:02}");
-        let cw = Canvas::text_width(&clock, FontSize::Large) * 3;
-        s.text_scaled((w as isize - cw as isize) / 2, h as isize / 2 - 190, &clock, FontSize::Large, true, ui::WHITE, 3);
-        ui::centered(s, 0, w, h as isize / 2 - 80, &date_text(true), FontSize::Medium, false, Color::hex(0xd8dbe3));
+        let cy = h as isize * 22 / 100;
+        let cw = font::width(&clock, 132, Weight::Light) as isize;
+        font::draw(s, (w as isize - cw) / 2, cy, &clock, 132, Weight::Light, ui::WHITE);
+        let date = date_text(true);
+        let dw = font::width(&date, 24, Weight::Regular) as isize;
+        font::draw(s, (w as isize - dw) / 2, cy + 176, &date, 24, Weight::Regular, Color::hex(0xe4e6eb));
 
-        // user card
-        let (cx, cy) = (w as isize / 2, h as isize / 2 + 30);
-        s.disc(cx, cy, 44, ui::accent(), 255);
-        s.disc(cx, cy, 41, Color::hex(0x1b1f29), 255);
-        ui::centered(s, cx - 44, 88, cy - 12, "Fe", FontSize::Medium, true, ui::accent());
-        ui::centered(s, 0, w, cy + 58, "root", FontSize::Medium, true, ui::WHITE);
-        let blink = (interrupts::ticks() / 700) % 2 == 0;
+        // the account
+        let (ax, ay) = (w as isize / 2, h as isize * 62 / 100);
+        s.disc(ax, ay, 58, ui::WHITE, 40);
+        s.disc(ax, ay, 54, ui::accent(), 255);
+        let fw = font::width("Fe", 40, Weight::Semibold) as isize;
+        font::draw(s, ax - fw / 2, ay - 27, "Fe", 40, Weight::Semibold, Color::hex(0x1a1208));
+        let name = "root";
+        let nw = font::width(name, 26, Weight::Semibold) as isize;
+        font::draw(s, ax - nw / 2, ay + 70, name, 26, Weight::Semibold, ui::WHITE);
+
+        let fy = ay + 124;
         if crate::security::has_password() {
             // password field; shakes after a wrong password
-            let now = interrupts::ticks();
             let err = now < self.lock_error_until;
             let shake = if err { ((now / 30) % 4) as isize * 6 - 9 } else { 0 };
-            let (fw, fh) = (300usize, 40usize);
+            let (fw, fh) = (320usize, 40usize);
             let fx = (w as isize - fw as isize) / 2 + shake;
-            let fy = cy + 86;
-            s.rrect(fx, fy, fw, fh, 20, Color::hex(0x0c0e14), 200);
-            s.rrect_outline(fx, fy, fw, fh, 20, if err { palette::ERR } else { ui::accent() }, 200);
+            s.rrect(fx, fy, fw, fh, 6, Color::hex(0x000000), 110);
+            s.rrect_outline(fx, fy, fw, fh, 6, ui::WHITE, 60);
+            // the focused underline, like a text box that has the caret
+            s.fill_rect(fx + 6, fy + fh as isize - 2, fw - 12, 2, if err { palette::ERR } else { ui::accent() });
             let dots = self.lock_input.chars().count().min(24);
             if dots == 0 {
-                ui::centered(s, fx, fw, fy + 12, "password", FontSize::Small, false, Color::hex(0x6b7280));
+                font::draw(s, fx + 14, fy + 10, "Password", 15, Weight::Regular, Color::hex(0xb8bcc6));
             }
-            let start = fx + fw as isize / 2 - dots as isize * 7;
             for i in 0..dots {
-                s.disc(start + i as isize * 14 + 7, fy + 20, 4, ui::WHITE, 255);
+                s.disc(fx + 20 + i as isize * 14, fy + 20, 4, ui::WHITE, 255);
             }
-            let msg = if err { "Wrong password - try again" } else { "type your password and press Enter" };
-            ui::centered(s, 0, w, fy + 54, msg, FontSize::Small, false, if err { palette::ERR } else { Color::hex(0x8a90a0) });
+            let msg = if err { "The password is incorrect. Try again." } else { "Press Enter to sign in" };
+            let mw = font::width(msg, 14, Weight::Regular) as isize;
+            font::draw(s, (w as isize - mw) / 2, fy + 56, msg, 14, Weight::Regular, if err { Color::hex(0xff9b9b) } else { Color::hex(0xc9ccd4) });
         } else {
-            let hint = "click or press any key to unlock";
-            ui::centered(s, 0, w, cy + 92, hint, FontSize::Small, false, if blink { Color::hex(0xc8ccd6) } else { Color::hex(0x8a90a0) });
+            let (bw, bh) = (180usize, 40usize);
+            let bx = (w as isize - bw as isize) / 2;
+            let mx = mouse::X.load(Ordering::Relaxed) as isize;
+            let my = mouse::Y.load(Ordering::Relaxed) as isize;
+            let hot = ui::inside(mx, my, bx, fy, bw, bh);
+            s.rrect(bx, fy, bw, bh, 6, ui::WHITE, if hot { 60 } else { 34 });
+            s.rrect_outline(bx, fy, bw, bh, 6, ui::WHITE, 70);
+            let t = "Sign in";
+            let tw = font::width(t, 15, Weight::Semibold) as isize;
+            font::draw(s, bx + (bw as isize - tw) / 2, fy + 10, t, 15, Weight::Semibold, ui::WHITE);
         }
-        ui::centered(s, 0, w, h as isize - 40, "Ferrum OS  -  forged in Rust", FontSize::Small, false, Color::hex(0x8a90a0));
+        // bottom-right status, like other lock screens
+        let up = crate::net::UP.load(Ordering::Relaxed);
+        let st = if up { "Connected" } else { "No network" };
+        let sw = font::width(st, 13, Weight::Regular) as isize;
+        font::draw(s, w as isize - sw - 28, h as isize - 40, st, 13, Weight::Regular, Color::hex(0xd0d3da));
+        s.disc(w as isize - sw - 40, h as isize - 31, 4, if up { palette::OK } else { palette::ERR }, 255);
     }
 
-    /// Desktop widgets on the right: a big clock and live kernel stats.
+    /// Desktop widgets on the right: the time and live kernel stats.
     fn draw_widgets(sw: usize, s: &mut Canvas) {
-        let (cw, ch) = (300usize, 156usize);
-        let x = (sw - cw - 28) as isize;
-        let y = TOPBAR_H as isize + 22;
-        ui::glass(s, x, y, cw, ch, 18);
+        let cw = 300usize;
+        let x = (sw - cw - 32) as isize;
+        let y = 28isize;
+        // the time, set large and light straight on the wallpaper
         let (hh, mm, _) = time::rtc_time();
         let clock = alloc::format!("{hh:02}:{mm:02}");
-        s.text_scaled(x + 22, y + 14, &clock, FontSize::Large, true, ui::WHITE, 2);
-        s.text(x + 24, y + 92, &date_text(true), FontSize::Small, false, Color::hex(0xc8ccd6));
-        let up = alloc::format!("up {}", uptime_text());
-        s.text(x + 24, y + 116, &up, FontSize::Small, false, ui::accent());
+        let tw = font::width(&clock, 84, Weight::Light) as isize;
+        font::draw(s, x + cw as isize - tw, y, &clock, 84, Weight::Light, ui::WHITE);
+        let date = date_text(true);
+        let dw = font::width(&date, 16, Weight::Regular) as isize;
+        font::draw(s, x + cw as isize - dw, y + 112, &date, 16, Weight::Regular, Color::hex(0xdfe2e8));
 
-        // stats card
-        let y2 = y + ch as isize + 14;
-        let h2 = 150usize;
-        ui::glass(s, x, y2, cw, h2, 18);
-        s.text(x + 22, y2 + 14, "KERNEL", FontSize::Small, true, ui::accent());
+        // system card
+        let y2 = y + 152;
+        let h2 = 176usize;
+        ui::glass(s, x, y2, cw, h2, 12);
+        font::draw(s, x + 20, y2 + 14, "System", 15, Weight::Semibold, ui::WHITE);
+        let up = alloc::format!("Up {}", uptime_text());
+        let uw = font::width(&up, 13, Weight::Regular) as isize;
+        font::draw(s, x + cw as isize - 20 - uw, y2 + 16, &up, 13, Weight::Regular, ui::MUTED);
         let busy = task::with(|t| cpu_busy_permille(t)) / 10;
         let st = memory::stats();
         let ram = st.used_frames * 100 / st.usable_frames.max(1);
         let procs = task::with(|t| t.tasks.len());
-        let track = Color::hex(0x2a2f3c);
-        for (i, (label, pct, col)) in [("CPU", busy as usize, ui::accent()), ("RAM", ram, Color::hex(0xa78bfa))].iter().enumerate() {
-            let cx = x + 56 + i as isize * 84;
-            ui::ring(s, cx, y2 + 78, 32, 7, *pct, *col, track);
+        let track = Color::hex(0x343844);
+        for (i, (label, pct, col)) in [("CPU", busy as usize, ui::accent()), ("Memory", ram, Color::hex(0x8ab4f8))].iter().enumerate() {
+            let cx = x + 58 + i as isize * 92;
+            ui::ring(s, cx, y2 + 92, 32, 6, *pct, *col, track);
             let p = alloc::format!("{pct}%");
-            ui::centered(s, cx - 32, 64, y2 + 70, &p, FontSize::Small, true, ui::WHITE);
-            ui::centered(s, cx - 32, 64, y2 + 118, label, FontSize::Small, false, Color::hex(0xc8ccd6));
+            let pw = font::width(&p, 16, Weight::Semibold) as isize;
+            font::draw(s, cx - pw / 2, y2 + 80, &p, 16, Weight::Semibold, ui::WHITE);
+            let lw = font::width(label, 13, Weight::Regular) as isize;
+            font::draw(s, cx - lw / 2, y2 + 136, label, 13, Weight::Regular, ui::MUTED);
         }
         let threats = THREATS.load(Ordering::Relaxed);
-        let rx = x + 202;
-        s.text(rx, y2 + 42, &alloc::format!("{procs}"), FontSize::Medium, true, ui::WHITE);
-        s.text(rx, y2 + 68, "processes", FontSize::Small, false, Color::hex(0xc8ccd6));
-        let tcol = if threats > 0 { Color::hex(0xf87171) } else { Color::hex(0x4ade80) };
-        s.text(rx, y2 + 90, &alloc::format!("{threats}"), FontSize::Medium, true, tcol);
-        s.text(rx, y2 + 116, "threats", FontSize::Small, false, Color::hex(0xc8ccd6));
+        let rx = x + 210;
+        font::draw(s, rx, y2 + 54, &alloc::format!("{procs}"), 24, Weight::Semibold, ui::WHITE);
+        font::draw(s, rx, y2 + 84, "processes", 13, Weight::Regular, ui::MUTED);
+        let tcol = if threats > 0 { Color::hex(0xf28b82) } else { Color::hex(0x81c995) };
+        font::draw(s, rx, y2 + 106, &alloc::format!("{threats}"), 24, Weight::Semibold, tcol);
+        font::draw(s, rx, y2 + 136, "threats", 13, Weight::Regular, ui::MUTED);
     }
 
-    fn draw_topbar(&self, s: &mut Canvas) {
-        let w = self.w;
-        let focused = self.focused();
-        let launcher = self.launcher_open;
-        s.blend_rect(0, 0, w, TOPBAR_H, ui::GLASS, 190);
-        s.blend_rect(0, TOPBAR_H as isize - 1, w, 1, ui::WHITE, 18);
-
-        // Fe menu
-        if launcher {
-            s.rrect(6, 4, 128, TOPBAR_H - 8, 6, ui::WHITE, 30);
-        }
-        s.disc(22, 15, 11, ui::accent(), 255);
-        s.text(14, 7, "Fe", FontSize::Small, true, Color::hex(0x1a1208));
-        s.text(40, 7, "Ferrum", FontSize::Small, true, ui::WHITE);
-        if let Some(k) = focused {
-            s.text(150, 7, k.title(), FontSize::Small, false, Color::hex(0xc8ccd6));
-        }
-
-        // right side: scheduler pill, CPU, RAM, date and time
-        let (hh, mm, _) = time::rtc_time();
-        let clock = alloc::format!("{}   {hh:02}:{mm:02}", date_text(false));
-        let cw = FontSize::Small.width() as isize;
-        let mut rx = w as isize - 16 - clock.len() as isize * cw;
-        s.text(rx, 7, &clock, FontSize::Small, true, ui::WHITE);
-
-        let st = memory::stats();
-        let ram = alloc::format!("RAM {}%", st.used_frames * 100 / st.usable_frames.max(1));
-        rx -= 24 + ram.len() as isize * cw;
-        s.text(rx, 7, &ram, FontSize::Small, false, Color::hex(0xc8ccd6));
-
-        let busy = task::with(|t| cpu_busy_permille(t)) / 10;
-        let cpu = alloc::format!("CPU {busy}%");
-        rx -= 24 + cpu.len() as isize * cw;
-        s.text(rx, 7, &cpu, FontSize::Small, false, Color::hex(0xc8ccd6));
-
-        // network: a dot and the address
-        let up = crate::net::UP.load(Ordering::Relaxed);
-        let net = if up { "10.0.2.15" } else { "offline" };
-        rx -= 24 + net.len() as isize * cw + 14;
-        s.disc(rx + 4, 15, 4, if up { palette::OK } else { palette::ERR }, 255);
-        s.text(rx + 14, 7, net, FontSize::Small, false, Color::hex(0xc8ccd6));
-        // firewall shield
-        let fw_on = crate::security::FIREWALL.lock().enabled;
-        rx -= 30;
-        let sc = if fw_on { palette::OK } else { palette::ERR };
-        for k in 0..12isize {
-            let half = if k < 7 { 6 - k / 4 } else { (12 - k) * 6 / 5 };
-            s.fill_rect(rx + 8 - half, 9 + k, (2 * half).max(1) as usize, 1, sc);
-        }
-
-        let sched = task::with(|t| match t.policy {
-            task::Policy::RoundRobin => "Round Robin",
-            task::Policy::Priority => "Priority",
-        });
-        let pw = (sched.len() as isize * cw + 20) as usize;
-        rx -= 24 + pw as isize;
-        s.rrect(rx, 5, pw, TOPBAR_H - 10, 9, ui::accent(), 60);
-        s.text(rx + 10, 7, sched, FontSize::Small, true, ui::WHITE);
-    }
-
+    /// The taskbar: start button and apps in the middle, system status on the sides.
     fn draw_dock(&mut self) {
         let (dx, dy, dw, dh) = self.dock_rect();
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
@@ -1215,40 +1200,83 @@ impl Desktop {
         let focused = self.focused();
         let slots = self.dock_slots();
         let xs: Vec<isize> = (0..slots).map(|i| self.dock_slot_x(i)).collect();
-        let running: Vec<bool> = AppKind::ALL.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
+        let running: Vec<bool> = AppKind::ALL.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && !w.minimized)).collect();
+        let open: Vec<bool> = AppKind::ALL.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
+        let launcher = self.launcher_open;
         let s = &mut self.screen;
-        s.shadow(dx, dy, dw, dh, 20, 14, 110);
-        ui::glass(s, dx, dy, dw, dh, 20);
-        // separator between the launcher and the apps
-        let sep_x = xs[0] + DOCK_TILE as isize + DOCK_GAP as isize / 2 + 7;
-        s.fill_rect(sep_x, dy + 14, 1, dh - 28, Color::hex(0x3a3f4f));
+        // bar: acrylic-like tint over the wallpaper and a hairline on top
+        s.blend_rect(dx, dy, dw, dh, Color::hex(0x16181d), 222);
+        s.blend_rect(dx, dy, dw, 1, ui::WHITE, 22);
 
         for i in 0..slots {
-            // magnify the hovered icon and (a little) its neighbours
-            let grow = match hover {
-                Some(hv) if hv == i => 12,
-                Some(hv) if (hv as isize - i as isize).abs() == 1 => 5,
-                _ => 0,
-            };
-            let size = DOCK_TILE + grow;
-            let ix = xs[i] - grow as isize / 2;
-            let iy = dy + 11 - grow as isize;
-            let icon = if i == 0 { Icon::Launcher } else { AppKind::ALL[i - 1].icon() };
-            ui::icon(s, ix, iy, size, icon);
-            if i > 0 && running[i - 1] {
-                let col = if focused == Some(AppKind::ALL[i - 1]) { ui::accent() } else { Color::hex(0xc8ccd6) };
-                s.disc(xs[i] + DOCK_TILE as isize / 2, dy + dh as isize - 6, 2, col, 255);
+            let sx = xs[i];
+            let hot = hover == Some(i);
+            let active = (i == 0 && launcher) || (i > 0 && focused == Some(AppKind::ALL[i - 1]) && running[i - 1]);
+            if hot || active {
+                s.rrect(sx, dy + 4, SLOT, SLOT, 6, ui::WHITE, if active { 26 } else { 16 });
             }
+            let icon = if i == 0 { Icon::Launcher } else { AppKind::ALL[i - 1].icon() };
+            let pad = (SLOT - ICON) as isize / 2;
+            if i == 0 {
+                draw_start_glyph(s, sx + SLOT as isize / 2, dy + 4 + SLOT as isize / 2, launcher);
+            } else {
+                ui::icon(s, sx + pad, dy + 4 + pad, ICON, icon);
+            }
+            if i > 0 && open[i - 1] {
+                // a short pill under open apps; longer and in the accent colour when focused
+                let is_focus = focused == Some(AppKind::ALL[i - 1]) && running[i - 1];
+                let pw = if is_focus { 16 } else { 6 };
+                let col = if is_focus { ui::accent() } else { Color::hex(0x9aa0aa) };
+                s.rrect(sx + (SLOT as isize - pw) / 2, dy + dh as isize - 6, pw as usize, 3, 1, col, 255);
+            }
+        }
+
+        // left: scheduler policy and load
+        let sched = task::with(|t| match t.policy {
+            task::Policy::RoundRobin => "Round Robin",
+            task::Policy::Priority => "Priority",
+        });
+        let busy = task::with(|t| cpu_busy_permille(t)) / 10;
+        let st = memory::stats();
+        let ram = st.used_frames * 100 / st.usable_frames.max(1);
+        let ty = dy + (dh as isize - 36) / 2;
+        font::draw(s, 20, ty, sched, 13, Weight::Semibold, ui::WHITE);
+        font::draw(s, 20, ty + 18, &alloc::format!("CPU {busy}%   Memory {ram}%"), 12, Weight::Regular, ui::MUTED);
+
+        // right: network, firewall, clock
+        let (hh, mm, _) = time::rtc_time();
+        let clock = alloc::format!("{hh:02}:{mm:02}");
+        let date = date_text(false);
+        let right = dw as isize - 18;
+        let cwid = font::width(&clock, 13, Weight::Regular).max(font::width(&date, 12, Weight::Regular)) as isize;
+        font::draw(s, right - font::width(&clock, 13, Weight::Regular) as isize, ty, &clock, 13, Weight::Regular, ui::WHITE);
+        font::draw(s, right - font::width(&date, 12, Weight::Regular) as isize, ty + 18, &date, 12, Weight::Regular, ui::MUTED);
+        let mut rx = right - cwid - 26;
+        // firewall shield
+        let fw_on = crate::security::FIREWALL.lock().enabled;
+        let sc = if fw_on { Color::hex(0x81c995) } else { Color::hex(0xf28b82) };
+        let cy = dy + dh as isize / 2;
+        for k in 0..14isize {
+            let half = if k < 8 { 7 - k / 4 } else { (14 - k) * 7 / 6 };
+            s.fill_rect(rx - half, cy - 7 + k, (2 * half).max(1) as usize, 1, sc);
+        }
+        rx -= 30;
+        // network: signal bars
+        let up = crate::net::UP.load(Ordering::Relaxed);
+        for b in 0..4isize {
+            let bh = 4 + b * 3;
+            let col = if up { ui::WHITE } else { Color::hex(0x5f6368) };
+            s.fill_rect(rx - 8 + b * 5, cy + 7 - bh, 3, bh as usize, col);
         }
 
         // tooltip above the hovered icon
         if let Some(hv) = hover {
-            let label = if hv == 0 { "Applications" } else { AppKind::ALL[hv - 1].title() };
-            let tw = Canvas::text_width(label, FontSize::Small) + 24;
-            let tx = xs[hv] + DOCK_TILE as isize / 2 - tw as isize / 2;
-            let ty = dy - 44;
-            s.rrect(tx, ty, tw, 26, 8, Color::hex(0x0c0e14), 230);
-            s.text(tx + 12, ty + 5, label, FontSize::Small, true, ui::WHITE);
+            let label = if hv == 0 { "Start" } else { AppKind::ALL[hv - 1].title() };
+            let tw = font::width(label, 13, Weight::Regular) + 22;
+            let tx = xs[hv] + SLOT as isize / 2 - tw as isize / 2;
+            let tty = dy - 40;
+            flyout(s, tx, tty, tw, 30, 6);
+            font::draw(s, tx + 11, tty + 6, label, 13, Weight::Regular, ui::TEXT);
         }
     }
 
@@ -1257,116 +1285,128 @@ impl Desktop {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let s = &mut self.screen;
-        s.shadow(x, y, LAUNCH_W, LAUNCH_H, 22, 22, 150);
-        s.rrect(x, y, LAUNCH_W, LAUNCH_H, 22, ui::GLASS, 235);
-        s.rrect_outline(x, y, LAUNCH_W, LAUNCH_H, 22, ui::WHITE, 30);
+        flyout(s, x, y, LAUNCH_W, LAUNCH_H, 12);
 
-        // header: user
-        s.disc(x + 44, y + 40, 20, ui::accent(), 255);
-        s.text(x + 34, y + 32, "Fe", FontSize::Small, true, Color::hex(0x1a1208));
-        s.text(x + 76, y + 22, "root@ferrum", FontSize::Medium, true, ui::WHITE);
-        s.text(x + 76, y + 46, "type to search apps", FontSize::Small, false, Color::hex(0x9aa1b2));
         // search field
-        let (sx, sy, sw) = (x + LAUNCH_W as isize - 254, y + 24, 230usize);
-        s.rrect(sx, sy, sw, 34, 17, Color::hex(0x0c0e14), 230);
-        s.rrect_outline(sx, sy, sw, 34, 17, ui::accent(), 140);
-        s.disc(sx + 20, sy + 15, 6, ui::WHITE, 200);
-        s.disc(sx + 20, sy + 15, 4, Color::hex(0x0c0e14), 255);
-        s.stroke(sx + 24, sy + 19, sx + 28, sy + 23, 2, ui::WHITE);
+        let (sx, sy, sw) = (x + 28, y + 26, LAUNCH_W - 56);
+        s.rrect(sx, sy, sw, 40, 20, Color::hex(0x101216), 255);
+        s.fill_rect(sx + 18, sy + 38, sw - 36, 2, ui::accent());
+        s.disc(sx + 24, sy + 18, 6, ui::MUTED, 255);
+        s.disc(sx + 24, sy + 18, 4, Color::hex(0x101216), 255);
+        s.stroke(sx + 28, sy + 22, sx + 32, sy + 26, 2, ui::MUTED);
         if self.query.is_empty() {
-            s.text(sx + 38, sy + 9, "Search", FontSize::Small, false, Color::hex(0x6b7280));
+            font::draw(s, sx + 44, sy + 10, "Type to search apps", 15, Weight::Regular, Color::hex(0x8b919c));
         } else {
-            let end = s.text(sx + 38, sy + 9, &self.query, FontSize::Small, false, ui::WHITE);
-            s.fill_rect(sx + 39 + end as isize, sy + 9, 2, 16, ui::accent());
+            let end = font::draw(s, sx + 44, sy + 10, &self.query, 15, Weight::Regular, ui::WHITE);
+            s.fill_rect(sx + 45 + end as isize, sy + 11, 1, 19, ui::WHITE);
         }
-        s.fill_rect(x + 24, y + 78, LAUNCH_W - 48, 1, Color::hex(0x2c3140));
+        let heading = if self.query.is_empty() { "All apps" } else { "Best matches" };
+        font::draw(s, x + 40, y + 88, heading, 15, Weight::Semibold, ui::WHITE);
 
         let apps = {
             let q = self.query.to_ascii_lowercase();
             AppKind::ALL.iter().copied().filter(|k| q.is_empty() || k.title().to_ascii_lowercase().contains(&q)).collect::<Vec<_>>()
         };
         if apps.is_empty() {
-            ui::centered(s, x, LAUNCH_W, y + 180, "No app matches", FontSize::Small, false, Color::hex(0x9aa1b2));
+            font::draw(s, x + 40, y + 130, "No apps match your search", 14, Weight::Regular, ui::MUTED);
         }
         for (i, kind) in apps.iter().enumerate() {
             let (ix, iy) = launcher_cell(x, y, i);
-            if ui::inside(mx, my, ix, iy, 110, 96) {
+            let hot = ui::inside(mx, my, ix, iy, CELL_W, CELL_H);
+            if hot {
                 ui::HAND.store(true, Ordering::Relaxed);
-                s.rrect(ix, iy, 110, 96, 14, ui::WHITE, 22);
+                s.rrect(ix, iy, CELL_W, CELL_H, 8, ui::WHITE, 18);
             }
             if i == 0 && !self.query.is_empty() {
-                s.rrect_outline(ix, iy, 110, 96, 14, ui::accent(), 200);
+                s.rrect_outline(ix, iy, CELL_W, CELL_H, 8, ui::accent(), 220);
             }
-            ui::icon(s, ix + 31, iy + 8, 48, kind.icon());
-            let t = kind.title();
-            let t = if t.len() > 13 { t.split(' ').last().unwrap_or(t) } else { t };
-            ui::centered(s, ix, 110, iy + 66, t, FontSize::Small, false, ui::WHITE);
+            ui::icon(s, ix + (CELL_W as isize - 40) / 2, iy + 12, 40, kind.icon());
+            let t = font::fit(kind.title(), 13, Weight::Regular, CELL_W - 8);
+            let tw = font::width(&t, 13, Weight::Regular) as isize;
+            font::draw(s, ix + (CELL_W as isize - tw) / 2, iy + 60, &t, 13, Weight::Regular, ui::TEXT);
         }
 
+        // footer: the account and power actions
+        let fy = y + LAUNCH_H as isize - FOOT_H as isize;
+        s.fill_rect(x + 1, fy, LAUNCH_W - 2, 1, ui::HAIRLINE);
+        s.disc(x + 52, fy + 33, 16, ui::accent(), 255);
+        font::draw(s, x + 44, fy + 24, "Fe", 13, Weight::Semibold, Color::hex(0x1a1208));
+        font::draw(s, x + 78, fy + 23, "root", 14, Weight::Semibold, ui::WHITE);
         for (i, (label, _)) in POWER.iter().enumerate() {
             let (bx, by, bw, bh) = power_button(x, y, i);
             let hot = ui::inside(mx, my, bx, by, bw, bh);
             if hot {
                 ui::HAND.store(true, Ordering::Relaxed);
+                s.rrect(bx, by, bw, bh, 6, ui::WHITE, 22);
             }
-            let bg = if hot { ui::accent() } else { Color::hex(0x252a36) };
-            let fg = if hot { Color::hex(0x14100c) } else { ui::WHITE };
-            ui::button(s, bx, by, bw, bh, label, bg, fg);
+            let tw = font::width(label, 13, Weight::Regular) as isize;
+            font::draw(s, bx + (bw as isize - tw) / 2, by + 8, label, 13, Weight::Regular, if hot { ui::WHITE } else { ui::TEXT });
         }
     }
 
     fn draw_toasts(&mut self) {
         let now = interrupts::ticks();
-        let tw = 440usize;
+        let tw = 380usize;
+        let th = 96usize;
+        let n = self.toasts.len();
         for (i, t) in self.toasts.iter().enumerate() {
-            // slide in from the right during the first 250 ms
-            let age_in = now.saturating_sub(t.born).min(250) as isize;
-            let inv = 250 - age_in;
-            let slide = (inv * inv * (tw as isize + 30)) / (250 * 250);
-            let x = (self.w - tw - 18) as isize + slide;
-            let y = TOPBAR_H as isize + 12 + i as isize * 100;
+            // slide in from the right during the first 300 ms (ease-out)
+            let age_in = now.saturating_sub(t.born).min(300) as isize;
+            let inv = 300 - age_in;
+            let slide = (inv * inv * inv * (tw as isize + 40)) / (300 * 300 * 300);
+            let x = (self.w - tw - 16) as isize + slide;
+            // newest at the bottom, just above the taskbar
+            let y = (self.h - TASKBAR_H) as isize - 16 - ((n - i) * (th + 10)) as isize + 10;
             let s = &mut self.screen;
-            let (bg, edge, label) = if t.alarm {
-                (Color::hex(0x1c1012), palette::ERR, "Kernel shield")
-            } else {
-                (Color::hex(0x10161c), ui::accent(), "Ferrum")
-            };
-            s.shadow(x, y, tw, 88, 14, 12, 120);
-            s.rrect(x, y, tw, 88, 14, bg, 240);
-            s.rrect_outline(x, y, tw, 88, 14, edge, 90);
-            // icon
-            s.disc(x + 34, y + 44, 18, edge, 255);
-            s.stroke(x + 26, y + 44, x + 32, y + 51, 4, ui::WHITE);
-            s.stroke(x + 32, y + 51, x + 43, y + 37, 4, ui::WHITE);
-            // flash the title for the first half second
-            let age = 7000u64.saturating_sub(t.until.saturating_sub(now));
-            let title_c = if !t.alarm {
-                ui::WHITE
-            } else if age < 500 && (age / 120) % 2 == 0 {
-                ui::WHITE
-            } else {
-                Color::hex(0xff8a8a)
-            };
-            s.text(x + 66, y + 12, label, FontSize::Small, false, Color::hex(0x9aa1b2));
-            let _ = (t.until, 0);
-            s.text(x + 66 + (label.len() as isize + 2) * FontSize::Small.width() as isize, y + 12, &t.title, FontSize::Small, true, title_c);
-            let max = (tw - 84) / FontSize::Small.width();
-            for (l, line) in wrap(&t.detail, max).iter().take(3).enumerate() {
-                s.text(x + 66, y + 34 + l as isize * 16, line, FontSize::Small, false, Color::hex(0xe8e6e3));
+            flyout(s, x, y, tw, th, 10);
+            let (edge, label) = if t.alarm { (Color::hex(0xf28b82), "Kernel shield") } else { (ui::accent(), "Ferrum") };
+            s.rrect(x + 1, y + 12, 3, th - 24, 1, edge, 255);
+            // app line, then the title and the message
+            s.disc(x + 26, y + 22, 7, edge, 255);
+            font::draw(s, x + 40, y + 13, label, 12, Weight::Regular, ui::MUTED);
+            let age = now.saturating_sub(t.born);
+            let title_c = if t.alarm && age < 600 && (age / 150) % 2 == 0 { Color::hex(0xffb4ab) } else { ui::WHITE };
+            let title = font::fit(&t.title, 15, Weight::Semibold, tw - 40);
+            font::draw(s, x + 20, y + 36, &title, 15, Weight::Semibold, title_c);
+            for (l, line) in font::wrap(&t.detail, 13, Weight::Regular, tw - 40).iter().take(2).enumerate() {
+                font::draw(s, x + 20, y + 58 + l as isize * 17, line, 13, Weight::Regular, Color::hex(0xd5d8de));
             }
         }
     }
 }
 
+/// A floating panel (menus, start, tooltips, notifications): soft shadow,
+/// near-opaque dark surface and a hairline rim.
+fn flyout(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
+    s.shadow(x, y + 4, w, h, r, 20, 120);
+    s.rrect(x, y, w, h, r, ui::FLYOUT, 248);
+    s.rrect_outline(x, y, w, h, r, ui::WHITE, 26);
+}
+
+/// The start button: four rounded squares, lit in the accent colour.
+fn draw_start_glyph(s: &mut Canvas, cx: isize, cy: isize, open: bool) {
+    let k = 9usize;
+    let g = 2isize;
+    let col = if open { ui::accent().mix(ui::WHITE, 40) } else { ui::accent() };
+    for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+        let x = cx + dx * (k as isize + g) + if dx == 0 { g / 2 } else { -g / 2 };
+        let y = cy + dy * (k as isize + g) + if dy == 0 { g / 2 } else { -g / 2 };
+        s.rrect(x, y, k, k, 2, col, 255);
+    }
+}
+
 fn launcher_cell(x: isize, y: isize, i: usize) -> (isize, isize) {
-    let col = (i % 5) as isize;
-    let row = (i / 5) as isize;
-    (x + 24 + col * 112, y + 92 + row * 104)
+    let col = (i % LAUNCH_COLS) as isize;
+    let row = (i / LAUNCH_COLS) as isize;
+    let grid_w = LAUNCH_COLS * CELL_W;
+    (x + (LAUNCH_W - grid_w) as isize / 2 + col * CELL_W as isize, y + 118 + row * (CELL_H as isize + 8))
 }
 
 fn power_button(x: isize, y: isize, i: usize) -> (isize, isize, usize, usize) {
-    let bw = (LAUNCH_W - 48 - 3 * 12) / 4;
-    (x + 24 + (i * (bw + 12)) as isize, y + LAUNCH_H as isize - 58, bw, 36)
+    let bw = 84usize;
+    let fy = y + LAUNCH_H as isize - FOOT_H as isize;
+    let right = x + LAUNCH_W as isize - 20;
+    (right - ((POWER.len() - i) * (bw + 6)) as isize, fy + 16, bw, 34)
 }
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -1439,73 +1479,150 @@ pub fn wrap(text: &str, max: usize) -> Vec<String> {
 
 fn draw_window(s: &mut Canvas, w: &Window, focused: bool) {
     let (x, y, ww, wh) = (w.x, w.y, w.w(), w.h());
-    s.shadow(x, y, ww, wh, WIN_R, if focused { 24 } else { 14 }, if focused { 150 } else { 90 });
-    // title bar: rounded top, square bottom (the body covers it)
-    let bar = if focused { ui::WIN_BAR } else { ui::WIN_BAR_IDLE };
-    s.rrect(x, y, ww, TITLE_H + WIN_R, WIN_R, bar, 255);
-    s.draw_canvas_rounded(&w.content, x, y + TITLE_H as isize, WIN_R as isize);
-    s.fill_rect(x, y + TITLE_H as isize - 1, ww, 1, Color::hex(0x0e1016));
-    if focused {
-        // thin accent line under the title bar of the active window
-        s.blend_rect(x + WIN_R as isize, y + TITLE_H as isize - 1, ww - 2 * WIN_R, 1, ui::accent(), 120);
+    let maxed = w.restore.is_some();
+    let r = if maxed { 0 } else { WIN_R };
+    if !maxed {
+        s.shadow(x, y + 6, ww, wh, WIN_R, if focused { 30 } else { 18 }, if focused { 160 } else { 90 });
     }
+    // title bar in the window's own surface colour; the body sits under it
+    let bar = if focused { ui::WIN_BAR } else { ui::WIN_BAR_IDLE };
+    s.rrect(x, y, ww, TITLE_H + r, r, bar, 255);
+    s.draw_canvas_rounded(&w.content, x, y + TITLE_H as isize, r as isize);
 
-    // traffic lights: close and minimise
-    let (cx, cy) = w.close_button();
-    let (nx, ny) = w.min_button();
-    let idle = Color::hex(0x3a3f4c);
-    s.disc(cx, cy, 6, if focused { Color::hex(0xff5f57) } else { idle }, 255);
-    s.disc(nx, ny, 6, if focused { Color::hex(0xfebc2e) } else { idle }, 255);
-    let (zx, zy) = w.max_button();
-    let can_max = w.app.resizable();
-    s.disc(zx, zy, 6, if focused && can_max { Color::hex(0x28c840) } else { idle }, 255);
+    // caption buttons on the right: minimise, maximise, close
     let mx = mouse::X.load(Ordering::Relaxed) as isize;
     let my = mouse::Y.load(Ordering::Relaxed) as isize;
-    if focused && ui::inside(mx, my, x + 10, y + 6, 68, 24) {
-        // show the symbols when the mouse is near, like macOS
-        let ink = Color::hex(0x4d0000);
-        s.line(cx - 3, cy - 3, cx + 3, cy + 3, ink);
-        s.line(cx - 3, cy + 3, cx + 3, cy - 3, ink);
-        s.fill_rect(nx - 3, ny, 7, 1, Color::hex(0x5a3a00));
-        if can_max {
-            let ink = Color::hex(0x0a4a14);
-            s.line(zx - 3, zy + 3, zx + 3, zy - 3, ink);
-            s.fill_rect(zx, zy - 3, 4, 1, ink);
-            s.fill_rect(zx + 3, zy - 3, 1, 4, ink);
-            s.fill_rect(zx - 3, zy, 1, 4, ink);
-            s.fill_rect(zx - 3, zy + 3, 4, 1, ink);
+    let can_max = w.app.resizable();
+    let ink = if focused { ui::TEXT } else { Color::hex(0x8b919c) };
+    for (k, (bx, by)) in [w.min_button(), w.max_button(), w.close_button()].into_iter().enumerate() {
+        let hot = ui::inside(mx, my, bx - CAP_W as isize / 2, y, CAP_W, TITLE_H);
+        let enabled = k != 1 || can_max;
+        let left = bx - CAP_W as isize / 2;
+        if hot && enabled {
+            if k == 2 {
+                // the close button turns red, and keeps the window's top-right corner round
+                s.rrect(left, y, CAP_W, TITLE_H, r, Color::hex(0xc42b1c), 255);
+                s.fill_rect(left, y, CAP_W / 2, TITLE_H, Color::hex(0xc42b1c));
+                s.fill_rect(left, y + r as isize, CAP_W, TITLE_H - r, Color::hex(0xc42b1c));
+            } else {
+                s.blend_rect(left, y, CAP_W, TITLE_H, ui::WHITE, 20);
+            }
+            ui::HAND.store(true, Ordering::Relaxed);
+        }
+        let col = if !enabled { Color::hex(0x55595f) } else if hot && k == 2 { ui::WHITE } else { ink };
+        match k {
+            0 => s.fill_rect(bx - 5, by, 10, 1, col),
+            1 => {
+                if maxed {
+                    // restore: two overlapping squares
+                    outline_rect(s, bx - 5, by - 3, 8, 8, col);
+                    s.fill_rect(bx - 2, by - 5, 8, 1, col);
+                    s.fill_rect(bx + 5, by - 5, 1, 8, col);
+                } else {
+                    outline_rect(s, bx - 5, by - 5, 10, 10, col);
+                }
+            }
+            _ => {
+                s.line(bx - 5, by - 5, bx + 5, by + 5, col);
+                s.line(bx - 5, by + 5, bx + 5, by - 5, col);
+                s.blend(bx - 4, by - 5, col, 90);
+                s.blend(bx - 5, by - 4, col, 90);
+            }
         }
     }
+
+    // app icon and title on the left
     let title = w.kind.title();
-    let tc = if focused { ui::WHITE } else { Color::hex(0x8a90a0) };
-    let tw = Canvas::text_width(title, FontSize::Small) as isize;
-    let tx = x + (ww as isize - tw + 26) / 2;
-    ui::icon(s, tx - 26, y + 8, 20, w.kind.icon());
-    s.text(tx, y + 10, title, FontSize::Small, focused, tc);
-    s.rrect_outline(x, y, ww, wh, WIN_R, ui::WHITE, if focused { 26 } else { 14 });
+    let tc = if focused { ui::TEXT } else { Color::hex(0x8b919c) };
+    ui::icon(s, x + 14, y + (TITLE_H as isize - 18) / 2, 18, w.kind.icon());
+    font::draw(s, x + 42, y + (TITLE_H as isize - 18) / 2, title, 13, Weight::Regular, tc);
+    if !maxed {
+        s.rrect_outline(x, y, ww, wh, WIN_R, ui::WHITE, if focused { 30 } else { 16 });
+    }
 }
 
-const CURSOR: [&str; 19] = [
-    "X           ",
-    "XX          ",
-    "X.X         ",
-    "X..X        ",
-    "X...X       ",
-    "X....X      ",
-    "X.....X     ",
-    "X......X    ",
-    "X.......X   ",
-    "X........X  ",
-    "X.........X ",
-    "X......XXXXX",
-    "X...X..X    ",
-    "X..XX..X    ",
-    "X.X  X..X   ",
-    "XX   X..X   ",
-    "X     X..X  ",
-    "      X..X  ",
-    "       XX   ",
-];
+fn outline_rect(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, col: Color) {
+    s.fill_rect(x, y, w, 1, col);
+    s.fill_rect(x, y + h as isize - 1, w, 1, col);
+    s.fill_rect(x, y, 1, h, col);
+    s.fill_rect(x + w as isize - 1, y, 1, h, col);
+}
+
+/// The arrow pointer, anti-aliased: coverage masks for its dark rim and white
+/// body, built once by 4x4 supersampling two polygons.
+struct ArrowMask {
+    w: usize,
+    h: usize,
+    rim: Vec<u8>,
+    body: Vec<u8>,
+}
+
+static ARROW: spin::Once<ArrowMask> = spin::Once::new();
+
+fn arrow() -> &'static ArrowMask {
+    ARROW.call_once(|| {
+        // points in 1/10 px, tip at (0, 0)
+        const OUTER: [(i32, i32); 7] = [(0, 0), (0, 190), (46, 148), (78, 222), (114, 207), (82, 134), (140, 134)];
+        const INNER: [(i32, i32); 7] = [(14, 34), (14, 156), (50, 122), (86, 204), (98, 199), (64, 120), (108, 120)];
+        let (w, h) = (16usize, 25usize);
+        let cover = |poly: &[(i32, i32)], px: usize, py: usize| -> u8 {
+            let mut n = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    // sample point in 1/10 px, offset by one pixel so the rim fits
+                    let fx = (px as i32 - 1) * 10 + sx * 25 / 10 + 1;
+                    let fy = (py as i32 - 1) * 10 + sy * 25 / 10 + 1;
+                    let mut inside = false;
+                    let mut j = poly.len() - 1;
+                    for i in 0..poly.len() {
+                        let (xi, yi) = poly[i];
+                        let (xj, yj) = poly[j];
+                        if (yi > fy) != (yj > fy) && fx < (xj - xi) * (fy - yi) / (yj - yi) + xi {
+                            inside = !inside;
+                        }
+                        j = i;
+                    }
+                    n += inside as u32;
+                }
+            }
+            (n * 255 / 16) as u8
+        };
+        let mut rim = alloc::vec![0u8; w * h];
+        let mut body = alloc::vec![0u8; w * h];
+        for py in 0..h {
+            for px in 0..w {
+                rim[py * w + px] = cover(&OUTER, px, py);
+                body[py * w + px] = cover(&INNER, px, py);
+            }
+        }
+        ArrowMask { w, h, rim, body }
+    })
+}
+
+fn draw_cursor(s: &mut Canvas, x: isize, y: isize) {
+    let m = arrow();
+    let (ox, oy) = (x - 1, y - 1);
+    // soft shadow, then the rim, then the white body
+    for py in 0..m.h {
+        for px in 0..m.w {
+            let a = m.rim[py * m.w + px];
+            if a > 0 {
+                s.blend(ox + px as isize + 1, oy + py as isize + 2, Color::rgb(0, 0, 0), a / 3);
+            }
+        }
+    }
+    for py in 0..m.h {
+        for px in 0..m.w {
+            let (r, b) = (m.rim[py * m.w + px], m.body[py * m.w + px]);
+            if r > 0 {
+                s.blend(ox + px as isize, oy + py as isize, Color::hex(0x111111), r);
+            }
+            if b > 0 {
+                s.blend(ox + px as isize, oy + py as isize, Color::hex(0xffffff), b);
+            }
+        }
+    }
+}
 
 /// Pointing hand, shown over anything clickable. The fingertip is the hot spot.
 const HAND_CURSOR: [&str; 18] = [
@@ -1539,27 +1656,6 @@ fn draw_hand(s: &mut Canvas, x: isize, y: isize) {
         }
     }
     for (dy, row) in HAND_CURSOR.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            let c = match ch {
-                b'X' => Color::hex(0x101010),
-                b'.' => Color::hex(0xffffff),
-                _ => continue,
-            };
-            s.put(x + dx as isize, y + dy as isize, c);
-        }
-    }
-}
-
-fn draw_cursor(s: &mut Canvas, x: isize, y: isize) {
-    // soft shadow first, then the arrow
-    for (dy, row) in CURSOR.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            if ch != b' ' {
-                s.blend(x + dx as isize + 1, y + dy as isize + 2, Color::rgb(0, 0, 0), 70);
-            }
-        }
-    }
-    for (dy, row) in CURSOR.iter().enumerate() {
         for (dx, ch) in row.bytes().enumerate() {
             let c = match ch {
                 b'X' => Color::hex(0x101010),

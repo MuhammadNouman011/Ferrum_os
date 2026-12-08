@@ -80,6 +80,24 @@ impl Canvas {
         }
     }
 
+    /// Blends colour `c` over a rectangle with opacity going from `a_top` to `a_bottom`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vgradient_blend(&mut self, x: isize, y: isize, w: usize, h: usize, c: Color, a_top: u8, a_bottom: u8) {
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = ((x + w as isize).max(0) as usize).min(self.w);
+        let y1 = ((y + h as isize).max(0) as usize).min(self.h);
+        let v = pack(c);
+        for yy in y0..y1 {
+            let t = (yy as isize - y) as u32 * 255 / h.max(1) as u32;
+            let a = (a_top as u32 * (255 - t) + a_bottom as u32 * t) / 255;
+            let row = yy * self.w;
+            for p in &mut self.px[row + x0..row + x1.max(x0)] {
+                *p = blend_px(*p, v, a);
+            }
+        }
+    }
+
     /// Anti-aliased rounded rectangle, blended with opacity `a` (255 = solid).
     /// Used for windows, the dock, glass panels and buttons.
     pub fn rrect(&mut self, x: isize, y: isize, w: usize, h: usize, r: usize, c: Color, a: u8) {
@@ -200,7 +218,14 @@ impl Canvas {
     }
 
     /// Text width in pixels (the font is monospaced).
+    /// Width of `s` in the desktop's proportional font.
     pub fn text_width(s: &str, size: FontSize) -> usize {
+        let (px, w) = ui_font(size, false);
+        crate::font::width(s, px, w)
+    }
+
+    /// Width of `s` in the monospace (terminal) font.
+    pub fn mono_width(s: &str, size: FontSize) -> usize {
         s.chars().count() * size.width()
     }
 
@@ -323,11 +348,27 @@ impl Canvas {
     }
 
     /// Draws text blended onto whatever is already on the canvas.
+    /// Draws `s` in the proportional UI font (IBM Plex Sans). The three sizes
+    /// match the old monospace sizes, so layouts written for those still fit.
     pub fn text(&mut self, x: isize, y: isize, s: &str, size: FontSize, bold: bool, fg: Color) -> usize {
-        self.text_scaled(x, y, s, size, bold, fg, 1)
+        let (px, w) = ui_font(size, bold);
+        crate::font::draw(self, x, y + ui_font_dy(size), s, px, w, fg)
     }
 
-    pub fn text_scaled(
+    /// Proportional text, `scale` times bigger (big clocks and headings).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_scaled(&mut self, x: isize, y: isize, s: &str, size: FontSize, bold: bool, fg: Color, scale: usize) -> usize {
+        let (px, w) = ui_font(size, bold);
+        crate::font::draw(self, x, y + ui_font_dy(size) * scale as isize, s, px * scale as u16, w, fg)
+    }
+
+    /// Monospace text (terminal, editor): every character is `size.width()` wide.
+    pub fn mono_text(&mut self, x: isize, y: isize, s: &str, size: FontSize, bold: bool, fg: Color) -> usize {
+        self.mono_scaled(x, y, s, size, bold, fg, 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mono_scaled(
         &mut self,
         x: isize,
         y: isize,
@@ -525,3 +566,23 @@ impl ShadowMask {
 }
 
 static SHADOWS: spin::Mutex<Vec<ShadowMask>> = spin::Mutex::new(Vec::new());
+
+/// Pixel size and weight of the proportional font for each UI size.
+pub fn ui_font(size: FontSize, bold: bool) -> (u16, crate::font::Weight) {
+    use crate::font::Weight;
+    let px = match size {
+        FontSize::Small => 14,
+        FontSize::Medium => 20,
+        FontSize::Large => 28,
+    };
+    (px, if bold { Weight::Semibold } else { Weight::Regular })
+}
+
+/// Vertical nudge so the new font sits where the old bitmap font's text sat.
+fn ui_font_dy(size: FontSize) -> isize {
+    match size {
+        FontSize::Small => -1,
+        FontSize::Medium => -1,
+        FontSize::Large => -3,
+    }
+}

@@ -20,15 +20,16 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 ## Highlights
 
-- **Boots in about one second** on BIOS or UEFI, with a timed boot log and a boot chime
+- **A fluent boot animation:** the Fe logo fades in over a spinning loader, then the lock screen fades up (BIOS or UEFI)
 - **Preemptive multitasking** with live-switchable Round Robin and Priority (with aging) schedulers
 - **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
 - **Kernel shields:** a program that attacks kernel memory, runs a privileged instruction or fork-bombs the system is killed, and the kernel keeps running
 - **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
-- **Ferrum Browser:** its own HTML engine (tokenizer, entities, word-wrap layout) with links, history and search
+- **Ferrum Browser:** tabs, an omnibox, smooth scrolling and a reading view, on its own HTML engine (tokenizer, entities, proportional-font layout) with links, history and search
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
-- **Ferrum AI:** an offline assistant that answers OS questions, reads live kernel data, runs commands in plain English and looks things up on Wikipedia
-- **A desktop in Full HD:** compositing window manager, dock, launcher with search, right-click menu, notifications, three themes and 15 apps
+- **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
+- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, a taskbar and start menu, compositing window manager, right-click menu, notifications, three themes and 15 apps
+- **Ember Catch:** an arcade game with particles, combos and levels, steered with the mouse
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
@@ -42,6 +43,10 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Terminal](docs/screenshots/terminal.png) | ![Network](docs/screenshots/network.png) |
 | **Shell** with 70+ commands | **Network** app: driver, traffic, PCI devices |
+| ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
+| **Boot animation** | **Lock screen** |
+| ![Start menu](docs/screenshots/start.png) | ![Ember Catch](docs/screenshots/game.png) |
+| **Start menu** with app search | **Ember Catch** game |
 
 ## Quick start (Windows)
 
@@ -68,7 +73,7 @@ Press any key at the lock screen, and you're on the desktop.
 With the mouse: **right-click** the desktop for a quick menu, **double-click** a title bar (or drag a window to the
 top edge) to maximise it, and use the **wheel** to scroll pages. Buttons and links light up under the pointer.
 
-`Ferrum.bat` also starts `gateway.ps1`, a tiny helper that lets the browser open HTTPS sites (see [Networking](#networking)).
+`Ferrum.bat` also starts `gateway.ps1`, a tiny helper that lets the browser open HTTPS sites and Ferrum AI reach the online model (see [Networking](#networking)).
 
 ## Building from source
 
@@ -169,7 +174,9 @@ TLS inside the kernel is out of scope, so `https://` requests go through one of 
 
 ### Ferrum AI
 
-A rule-based expert system that runs inside the kernel with no cloud service:
+A chat assistant. When the network is up, questions go to a free online language model through the
+gateway helper (`/ai` endpoint, no API key); answers can be wrong. Offline, or for system questions, a
+rule-based expert system inside the kernel answers:
 
 1. **Intents:** "open the browser", "run the banker's algorithm", "search rust programming"
 2. **Live diagnosis:** reads the scheduler, memory, firewall and IDS to answer "is my system slow?" or "am I secure?"
@@ -262,5 +269,6 @@ Ferrum.bat         Windows launcher
 - [Rust](https://www.rust-lang.org/) (`no_std`, nightly)
 - [bootloader](https://github.com/rust-osdev/bootloader) and [x86_64](https://github.com/rust-osdev/x86_64) from the rust-osdev project
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) for TCP/IP
-- [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for fonts
+- [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for the terminal font
+- [fontdue](https://github.com/mooman219/fontdue) and [IBM Plex Sans](https://github.com/IBM/plex) (SIL Open Font License) for UI text
 - [QEMU](https://www.qemu.org/) for emulation

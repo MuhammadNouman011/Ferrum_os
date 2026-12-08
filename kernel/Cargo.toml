@@ -21,6 +21,8 @@ smoltcp = { version = "0.12", default-features = false, features = [
     "alloc", "medium-ethernet", "proto-ipv4",
     "socket-tcp", "socket-udp", "socket-icmp", "socket-dns",
 ] }
+# proportional TrueType text (IBM Plex Sans) for the desktop
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
 noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = [
     "regular", "bold", "size_16", "size_24", "size_32",
     "unicode-basic-latin", "unicode-specials",

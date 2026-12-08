@@ -271,6 +271,23 @@ fn topic_of(lower: &str) -> String {
     String::from(s.trim())
 }
 
+/// Blocking: asks the online language model (through the gateway helper on the
+/// host, which uses the free Pollinations service). `context` holds the last few
+/// lines of the chat so follow-up questions make sense.
+pub fn llm(question: &str, context: &str) -> Result<String, &'static str> {
+    let path = alloc::format!("/ai?q={}&ctx={}", net::url_encode(question), net::url_encode(context));
+    let (status, body) = net::gateway_get(&path).map_err(|_| "the gateway helper is not running")?;
+    if status != 200 {
+        return Err("the online model did not answer");
+    }
+    let text: String = String::from_utf8_lossy(&body).chars().map(crate::html::ascii_fold).collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("empty answer");
+    }
+    Ok(String::from(text))
+}
+
 /// Blocking: asks Wikipedia for a short summary of `topic`.
 pub fn web_lookup(topic: &str) -> Result<String, &'static str> {
     let mut title = String::new();

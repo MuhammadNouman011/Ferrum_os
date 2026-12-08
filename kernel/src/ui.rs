@@ -68,12 +68,19 @@ pub fn accent() -> Color {
 
 // ---- shared colours -----------------------------------------------------------------
 
-pub const WIN_BG: Color = Color::hex(0x161922);
-pub const WIN_BAR: Color = Color::hex(0x1e222d);
-pub const WIN_BAR_IDLE: Color = Color::hex(0x191c25);
-pub const GLASS: Color = Color::hex(0x10131b);
-pub const LINE: Color = Color::hex(0x2c3140);
+pub const WIN_BG: Color = Color::hex(0x1b1d22);
+/// window title bars: the same family as the body, a touch lighter when focused
+pub const WIN_BAR: Color = Color::hex(0x24272d);
+pub const WIN_BAR_IDLE: Color = Color::hex(0x1d1f24);
+pub const GLASS: Color = Color::hex(0x15171c);
+/// menus, start, tooltips and notifications
+pub const FLYOUT: Color = Color::hex(0x26292f);
+pub const LINE: Color = Color::hex(0x33363d);
+pub const HAIRLINE: Color = Color::hex(0x383b42);
 pub const WHITE: Color = Color::hex(0xffffff);
+/// primary and secondary text on dark surfaces
+pub const TEXT: Color = Color::hex(0xeceef2);
+pub const MUTED: Color = Color::hex(0xa1a6b0);
 
 // ---- wallpaper ----------------------------------------------------------------------
 
@@ -82,18 +89,56 @@ pub const WHITE: Color = Color::hex(0xffffff);
 pub fn wallpaper(c: &mut Canvas, t: &Theme) {
     let (w, h) = (c.w, c.h);
     c.vline_gradient(0, 0, w, h, t.top, t.bottom);
-    glow(c, w as isize * 78 / 100, h as isize * 92 / 100, h as isize * 85 / 100, t.glow_a, 60);
-    glow(c, w as isize * 12 / 100, h as isize * 18 / 100, h as isize * 65 / 100, t.glow_b, 34);
-    // subtle dot grid
-    let dot = t.top.mix(WHITE, 14);
-    let mut y = 36;
-    while y < h {
-        let mut x = 36;
-        while x < w {
-            c.put(x as isize, y as isize, dot);
-            x += 36;
+    glow(c, w as isize * 80 / 100, h as isize * 105 / 100, h as isize * 95 / 100, t.glow_a, 70);
+    glow(c, w as isize * 8 / 100, h as isize * 10 / 100, h as isize * 70 / 100, t.glow_b, 30);
+    // three slow ribbons of light sweeping across the screen, like heat in metal
+    ribbon(c, h as f32 * 0.70, h as f32 * 0.10, 1.3, 0.6, h as f32 * 0.16, t.glow_a, 70);
+    ribbon(c, h as f32 * 0.76, h as f32 * 0.07, 1.8, 2.2, h as f32 * 0.07, t.accent, 60);
+    ribbon(c, h as f32 * 0.60, h as f32 * 0.12, 0.9, 4.0, h as f32 * 0.22, t.glow_b, 34);
+    // gentle vignette keeps the corners quiet behind windows
+    c.vgradient_blend(0, 0, w, h / 3, Color::rgb(0, 0, 0), 70, 0);
+    c.vgradient_blend(0, (h * 2 / 3) as isize, w, h / 3 + 1, Color::rgb(0, 0, 0), 0, 90);
+}
+
+/// sin(x) without libm (good to ~0.1 %).
+pub fn sin(x: f32) -> f32 {
+    const PI: f32 = core::f32::consts::PI;
+    let mut x = x % (2.0 * PI);
+    if x < -PI {
+        x += 2.0 * PI;
+    } else if x > PI {
+        x -= 2.0 * PI;
+    }
+    // Bhaskara-style parabola, then one refinement step
+    let y = 4.0 / PI * x - 4.0 / (PI * PI) * x * if x < 0.0 { -x } else { x };
+    0.225 * (y * if y < 0.0 { -y } else { y } - y) + y
+}
+
+/// A soft band of colour following a sine curve: brightest on the curve,
+/// fading out over `thick` pixels on each side.
+#[allow(clippy::too_many_arguments)]
+fn ribbon(c: &mut Canvas, base: f32, amp: f32, waves: f32, phase: f32, thick: f32, col: Color, max_a: u32) {
+    let (w, h) = (c.w, c.h);
+    let packed = crate::canvas::pack(col);
+    let th = thick.max(1.0) as isize;
+    // fall-off table: (1 - d)^2 for d in 0..1
+    let lut: alloc::vec::Vec<u32> = (0..=th).map(|d| {
+        let f = (th - d) as u32 * 255 / th as u32;
+        f * f / 255 * max_a / 255
+    }).collect();
+    for x in 0..w {
+        let fx = x as f32 / w as f32;
+        let cy = base + amp * sin(fx * waves * 2.0 * core::f32::consts::PI + phase) - fx * amp;
+        let cy = cy as isize;
+        // the band is a little thinner on one side, like a highlight on a bevel
+        for y in (cy - th).max(0)..(cy + th / 2).min(h as isize) {
+            let d = if y < cy { (cy - y) as usize } else { ((y - cy) * 2) as usize };
+            let a = lut[d.min(th as usize)];
+            if a > 0 {
+                let p = &mut c.px[y as usize * w + x];
+                *p = crate::canvas::blend_px(*p, packed, a);
+            }
         }
-        y += 36;
     }
 }
 
@@ -421,7 +466,7 @@ const SIN_COS: [(f32, f32); 64] = {
 };
 
 /// Copies a small tile with all four corners rounded (anti-aliased).
-fn blit_rounded(c: &mut Canvas, tile: &Canvas, x: isize, y: isize, r: isize) {
+pub fn blit_rounded(c: &mut Canvas, tile: &Canvas, x: isize, y: isize, r: isize) {
     for ty in 0..tile.h as isize {
         for tx in 0..tile.w as isize {
             let cx = if tx < r { r - tx } else if tx >= tile.w as isize - r { tx - (tile.w as isize - r - 1) } else { 0 };

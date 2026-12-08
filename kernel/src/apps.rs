@@ -8,7 +8,8 @@ use crate::desktop::{self, AppKind};
 use crate::gfx::{palette, Color, FontSize};
 use crate::keyboard::Key;
 use crate::task::{self, Mode, State};
-use crate::{allocator, fs, interrupts, memory, term, time};
+use crate::font::{self, Weight};
+use crate::{allocator, fs, interrupts, memory, term, time, ui};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -24,13 +25,13 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Notes => (540, 380),
         AppKind::Calculator => (300, 446),
         AppKind::Paint => (660, 430),
-        AppKind::Game => (480, 400),
+        AppKind::Game => (820, 600),
         AppKind::Settings => (560, 420),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
         AppKind::Browser => (sw.saturating_sub(240).min(1360), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 80).min(740)),
-        AppKind::Assistant => (720, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(720)),
+        AppKind::Assistant => (860, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(720)),
         AppKind::Security => (900, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(640)),
         AppKind::Network => (760, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(620)),
     }
@@ -91,6 +92,7 @@ impl App {
             App::Browser(b) => b.is_busy(),
             App::Assistant(a) => a.is_busy(),
             App::Network(_) => true,
+            App::Game(_) => true,
             _ => false,
         }
     }
@@ -151,6 +153,7 @@ impl App {
             App::Settings(s) => s.on_click(x, y),
             App::TaskManager(t) => t.on_click(x, y),
             App::Lab(l) => l.on_click(x, y),
+            App::Game(g) => g.on_click(),
             _ => {}
         }
     }
@@ -372,42 +375,97 @@ impl Notes {
 
 struct Drop {
     x: isize,
-    y: isize,
+    /// position in 1/256 px and speed in 1/256 px per ms (smooth at any frame rate)
+    y16: isize,
     speed: isize,
     water: bool,
+    wobble: u32,
+}
+
+struct Spark {
+    x16: isize,
+    y16: isize,
+    vx: isize,
+    vy: isize,
+    life: u32,
+    max: u32,
+    col: Color,
+}
+
+struct Floater {
+    x: isize,
+    y: isize,
+    text: String,
+    born: u64,
+    col: Color,
 }
 
 pub struct Game {
+    w: isize,
+    h: isize,
+    /// crucible position (left edge) and where it is heading
     px: isize,
+    target: isize,
     drops: Vec<Drop>,
+    sparks: Vec<Spark>,
+    floaters: Vec<Floater>,
     score: u32,
     best: u32,
     lives: u8,
+    combo: u32,
+    level: u32,
     over: bool,
+    started: bool,
     last: u64,
     spawn_in: u64,
     rng: u64,
     flash: u64,
+    shake: u64,
+    level_at: u64,
+    /// background (sky, furnace glow, ground), redrawn only when the size changes
+    scene: Canvas,
 }
 
-const GW: isize = 480;
-const GH: isize = 400;
-const BUCKET_W: isize = 64;
+const BUCKET_W: isize = 92;
+const GLOW_R: isize = 22;
 
 impl Game {
     fn new() -> Self {
         Game {
-            px: GW / 2 - BUCKET_W / 2,
+            w: 0,
+            h: 0,
+            px: 0,
+            target: 0,
             drops: Vec::new(),
+            sparks: Vec::new(),
+            floaters: Vec::new(),
             score: 0,
             best: 0,
             lives: 3,
+            combo: 0,
+            level: 1,
             over: false,
+            started: false,
             last: interrupts::ticks(),
-            spawn_in: 0,
+            spawn_in: 600,
             rng: time::rdtsc() | 1,
             flash: 0,
+            shake: 0,
+            level_at: 0,
+            scene: Canvas::new(1, 1, Color::rgb(0, 0, 0)),
         }
+    }
+
+    fn restart(&mut self) {
+        let (best, scene, w, h) = (self.best, core::mem::replace(&mut self.scene, Canvas::new(1, 1, Color::rgb(0, 0, 0))), self.w, self.h);
+        *self = Game::new();
+        self.best = best;
+        self.scene = scene;
+        self.w = w;
+        self.h = h;
+        self.px = w / 2 - BUCKET_W / 2;
+        self.target = self.px;
+        self.started = true;
     }
 
     fn rand(&mut self, n: u64) -> u64 {
@@ -419,103 +477,297 @@ impl Game {
 
     fn on_key(&mut self, key: Key) {
         match key {
-            Key::Left | Key::Char('a') => self.px = (self.px - 28).max(0),
-            Key::Right | Key::Char('d') => self.px = (self.px + 28).min(GW - BUCKET_W),
-            Key::Enter | Key::Char(' ') if self.over => {
-                let best = self.best;
-                *self = Game::new();
-                self.best = best;
-            }
+            Key::Left | Key::Char('a') => self.target = (self.target - 60).max(0),
+            Key::Right | Key::Char('d') => self.target = (self.target + 60).min(self.w - BUCKET_W),
+            Key::Enter | Key::Char(' ') if self.over || !self.started => self.restart(),
             _ => {}
+        }
+    }
+
+    fn on_click(&mut self) {
+        if self.over || !self.started {
+            self.restart();
+        }
+    }
+
+    fn ground(&self) -> isize {
+        self.h - 54
+    }
+
+    fn burst(&mut self, x: isize, y: isize, n: u32, cols: &[Color], speed: isize) {
+        for _ in 0..n {
+            let vx = self.rand(2 * speed as u64 + 1) as isize - speed;
+            let vy = -(self.rand(speed as u64 * 3 / 2 + 1) as isize) - speed / 3;
+            let max = 350 + self.rand(400) as u32;
+            let col = cols[self.rand(cols.len() as u64) as usize];
+            self.sparks.push(Spark { x16: x * 16, y16: y * 16, vx, vy, life: max, max, col });
         }
     }
 
     fn update(&mut self) {
         let now = interrupts::ticks();
-        let dt = (now - self.last).min(100);
+        let dt = (now - self.last).min(50) as isize;
         self.last = now;
-        if self.over {
+        // the mouse steers the crucible while it is over the game
+        let mx = ui::PTR_X.load(core::sync::atomic::Ordering::Relaxed);
+        if mx >= 0 && !self.over {
+            self.target = (mx - BUCKET_W / 2).clamp(0, self.w - BUCKET_W);
+        }
+        // ease towards the target
+        let d = self.target - self.px;
+        self.px += if d.abs() < 2 { d } else { d * dt.min(30) / 40 + d.signum() };
+        self.px = self.px.clamp(0, (self.w - BUCKET_W).max(0));
+
+        // sparks fly and fall under gravity
+        for s in &mut self.sparks {
+            s.x16 += s.vx * dt / 8;
+            s.y16 += s.vy * dt / 8;
+            s.vy += dt / 2;
+            s.life = s.life.saturating_sub(dt as u32);
+        }
+        self.sparks.retain(|s| s.life > 0);
+        self.floaters.retain(|f| now - f.born < 900);
+        // ambient sparks rising from the forge
+        if self.rand(100) < 18 {
+            let x = self.rand(self.w as u64) as isize;
+            let g = self.ground();
+            let vx = self.rand(9) as isize - 4;
+            let vy = -(30 + self.rand(30) as isize);
+            self.sparks.push(Spark { x16: x * 16, y16: g * 16, vx, vy, life: 1400, max: 1400, col: Color::hex(0xff9a3c) });
+        }
+        if self.over || !self.started {
             return;
         }
-        let level = 1 + self.score as isize / 8;
-        if self.spawn_in <= dt {
-            let water = self.rand(100) < 30 + (level as u64 * 3).min(25);
-            let x = self.rand((GW - 20) as u64) as isize + 10;
-            let speed = 90 + level * 25 + self.rand(60) as isize;
-            self.drops.push(Drop { x, y: 40, speed, water });
-            self.spawn_in = 900u64.saturating_sub(level as u64 * 60).max(280) + self.rand(300);
-        } else {
-            self.spawn_in -= dt;
+
+        let level = 1 + self.score / 10;
+        if level != self.level {
+            self.level = level;
+            self.level_at = now;
         }
-        let bucket_y = GH - 46;
-        let (px, mut score, mut lives) = (self.px, self.score, self.lives);
-        let mut hit_water = false;
+        if self.spawn_in <= dt as u64 {
+            let water = self.rand(100) < 26 + (level as u64 * 3).min(24);
+            let x = self.rand((self.w - 40) as u64) as isize + 20;
+            let speed = (110 + level as isize * 22 + self.rand(70) as isize) * 256 / 1000;
+            let wobble = self.rand(1000) as u32;
+            self.drops.push(Drop { x, y16: 40 * 256, speed: speed.max(1), water, wobble });
+            self.spawn_in = 820u64.saturating_sub(level as u64 * 55).max(260) + self.rand(260);
+        } else {
+            self.spawn_in -= dt as u64;
+        }
+        let rim = self.ground() - 40;
+        let px = self.px;
+        let mut caught_e: Vec<isize> = Vec::new();
+        let mut caught_w: Vec<isize> = Vec::new();
+        let mut missed = 0u32;
+        let ground = self.ground();
         self.drops.retain_mut(|d| {
-            d.y += d.speed * dt as isize / 1000 + 1;
-            let caught = d.y >= bucket_y && d.y <= bucket_y + 20 && d.x >= px - 6 && d.x <= px + BUCKET_W + 6;
-            if caught {
-                if d.water {
-                    lives = lives.saturating_sub(1);
-                    hit_water = true;
-                } else {
-                    score += 1;
+            d.y16 += d.speed * dt;
+            let y = d.y16 / 256;
+            if y >= rim && y <= rim + 22 && d.x >= px - 4 && d.x <= px + BUCKET_W + 4 {
+                if d.water { caught_w.push(d.x) } else { caught_e.push(d.x) }
+                return false;
+            }
+            if y >= ground {
+                if !d.water {
+                    missed += 1;
                 }
                 return false;
             }
-            d.y < GH
+            true
         });
-        if hit_water {
-            self.flash = now;
+        for x in caught_e {
+            self.combo += 1;
+            let gain = 1 + self.combo / 5;
+            self.score += gain;
+            let cols = [Color::hex(0xffd27a), Color::hex(0xff9a3c), Color::hex(0xfff1c2)];
+            self.burst(x, rim, 14, &cols, 26);
+            let text = if gain > 1 { alloc::format!("+{gain}  combo x{}", self.combo) } else { String::from("+1") };
+            self.floaters.push(Floater { x, y: rim - 20, text, born: now, col: Color::hex(0xffd27a) });
         }
-        self.score = score;
-        self.lives = lives;
-        self.best = self.best.max(score);
+        for x in caught_w {
+            self.lives = self.lives.saturating_sub(1);
+            self.combo = 0;
+            self.flash = now;
+            self.shake = now;
+            let cols = [Color::hex(0x8ecbff), Color::hex(0x4aa3ff), Color::hex(0xdff1ff)];
+            self.burst(x, rim, 22, &cols, 34);
+            self.floaters.push(Floater { x, y: rim - 20, text: String::from("Hiss!"), born: now, col: Color::hex(0x8ecbff) });
+        }
+        if missed > 0 {
+            self.combo = 0;
+        }
+        self.best = self.best.max(self.score);
         if self.lives == 0 {
             self.over = true;
         }
     }
 
-    fn render(&mut self, c: &mut Canvas) {
-        self.update();
-        c.vline_gradient(0, 0, c.w, c.h, Color::hex(0x120c0a), Color::hex(0x2a140c));
-        if interrupts::ticks() - self.flash < 150 {
-            c.fill(Color::hex(0x173a5a));
+    /// Sky, the furnace's glow on the horizon, distant anvils and the ground.
+    fn paint_scene(&mut self) {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let mut s = Canvas::new(w, h, Color::rgb(0, 0, 0));
+        s.vline_gradient(0, 0, w, h, Color::hex(0x0b0912), Color::hex(0x2a1208));
+        // furnace glow on the horizon
+        let g = self.ground();
+        for (cx, r, a) in [(w as isize / 2, h as isize * 7 / 10, 90u32), (w as isize / 5, h as isize / 3, 50), (w as isize * 4 / 5, h as isize / 3, 50)] {
+            soft_glow(&mut s, cx, g, r, Color::hex(0xff6a1f), a);
         }
-        // HUD
-        let hud = alloc::format!("iron forged: {}   best: {}", self.score, self.best);
-        c.text(12, 8, &hud, SMALL, true, palette::EMBER);
-        for i in 0..3 {
-            let col = if (i as u8) < self.lives { palette::RUST } else { Color::hex(0x3a2a22) };
-            c.round_rect(GW - 30 - i * 22, 10, 16, 14, 3, col);
-        }
-        c.fill_rect(0, 32, c.w, 1, Color::hex(0x3a2a22));
-
-        for d in &self.drops {
-            if d.water {
-                c.circle(d.x, d.y, 6, Color::hex(0x4aa3ff));
-                c.circle(d.x, d.y - 6, 3, Color::hex(0x4aa3ff));
-            } else {
-                c.circle(d.x, d.y, 7, palette::RUST);
-                c.circle(d.x, d.y, 4, palette::EMBER);
-                c.circle(d.x, d.y, 2, Color::hex(0xfff1c2));
+        // two layers of hills on the horizon, the far one lit by the furnace
+        for (layer, col, base, amp) in [(0u32, Color::hex(0x2a130c), 70isize, 26f32), (1, Color::hex(0x140a08), 34, 18f32)] {
+            for x in 0..w as isize {
+                let fx = x as f32;
+                let off = layer as f32 * 1.7;
+                let hgt = base as f32 + amp * ui::sin(fx * 0.0065 + off) + amp * 0.45 * ui::sin(fx * 0.023 + 2.0 * off);
+                let top = g - hgt as isize;
+                s.fill_rect(x, top, 1, (g - top).max(0) as usize, col);
             }
         }
-        // the iron bucket
-        let by = GH - 46;
-        c.fill_rect(self.px, by, BUCKET_W as usize, 6, Color::hex(0x9aa3ad));
-        c.fill_rect(self.px + 4, by + 6, (BUCKET_W - 8) as usize, 26, Color::hex(0x6b737d));
-        c.fill_rect(self.px + 4, by + 6, 6, 26, Color::hex(0x8a929b));
-        c.fill_rect(0, GH - 14, c.w, 14, Color::hex(0x1a100c));
+        // a few chimneys with glowing mouths
+        for i in 0..4isize {
+            let cx = w as isize * (2 * i + 1) / 8 + ((i * 37) % 29) - 14;
+            let ch = 70 + (i * 23) % 40;
+            s.fill_rect(cx, g - ch, 10, ch as usize, Color::hex(0x120908));
+            soft_glow(&mut s, cx + 5, g - ch, 16, Color::hex(0xff7a1f), 90);
+        }
+        // ground: dark stone with a hot edge
+        s.vline_gradient(0, g, w, h - g as usize, Color::hex(0x241310), Color::hex(0x0d0706));
+        s.blend_rect(0, g, w, 2, Color::hex(0xff8a3d), 140);
+        self.scene = s;
+    }
 
-        if self.over {
-            crate::desktop::darken(c, 0, 0, c.w, c.h, 1);
-            c.text_scaled(110, 130, "RUSTED!", FontSize::Large, true, palette::RUST, 2);
-            let s = alloc::format!("you forged {} iron", self.score);
-            c.text(150, 210, &s, FontSize::Medium, false, palette::TEXT);
-            c.text(120, 250, "press Enter to forge again", SMALL, false, palette::IRON);
-        } else if self.score == 0 && self.drops.len() < 2 {
-            c.text(70, 150, "Catch the embers. Dodge the water.", SMALL, true, palette::TEXT);
-            c.text(70, 172, "Arrow keys (or A / D) move the bucket.", SMALL, false, palette::IRON);
+    fn render(&mut self, c: &mut Canvas) {
+        if self.w != c.w as isize || self.h != c.h as isize {
+            self.w = c.w as isize;
+            self.h = c.h as isize;
+            self.px = self.w / 2 - BUCKET_W / 2;
+            self.target = self.px;
+            self.paint_scene();
+        }
+        self.update();
+        let now = interrupts::ticks();
+        // a short shake when water hits the crucible
+        let sh = if now - self.shake < 220 { ((now / 16) % 3) as isize * 4 - 4 } else { 0 };
+        c.draw_canvas(&self.scene, sh, 0);
+        if now - self.flash < 160 {
+            c.blend_rect(0, 0, c.w, c.h, Color::hex(0x2d7fd0), 60);
+        }
+
+        // falling drops: embers glow, water drops are teardrops with a highlight
+        for d in &self.drops {
+            let (x, y) = (d.x + sh, d.y16 / 256);
+            if d.water {
+                c.disc(x, y, 8, Color::hex(0x3d8fe0), 255);
+                c.stroke(x - 6, y - 4, x, y - 16, 4, Color::hex(0x3d8fe0));
+                c.stroke(x + 6, y - 4, x, y - 16, 4, Color::hex(0x3d8fe0));
+                c.disc(x, y - 2, 6, Color::hex(0x5aa8f0), 255);
+                c.disc(x - 3, y - 3, 2, Color::hex(0xdff1ff), 230);
+            } else {
+                // a short fading trail, then the glow and the hot core
+                for t in 1..5isize {
+                    c.disc(x, y - t * 7, (7 - t) as isize, Color::hex(0xff7a1f), (110 - t * 22) as u8);
+                }
+                soft_glow(c, x, y, GLOW_R, Color::hex(0xff8a2a), 150);
+                let pulse = ((now / 40 + d.wobble as u64) % 10) as isize;
+                c.disc(x, y, 7 + if pulse < 5 { pulse / 3 } else { (10 - pulse) / 3 }, Color::hex(0xff9a3c), 255);
+                c.disc(x, y, 4, Color::hex(0xffe3a3), 255);
+            }
+        }
+
+        // the crucible: a stone bowl with molten iron that glows brighter with the combo
+        let rim = self.ground() - 40;
+        let bx = self.px + sh;
+        let heat = (self.combo.min(10) * 12) as u32;
+        soft_glow(c, bx + BUCKET_W / 2, rim + 8, 70, Color::hex(0xff7a1f), 60 + heat);
+        c.rrect(bx, rim, BUCKET_W as usize, 40, 12, Color::hex(0x4a4f57), 255);
+        c.rrect(bx + 4, rim + 4, (BUCKET_W - 8) as usize, 30, 10, Color::hex(0x2c3036), 255);
+        c.rrect(bx + 8, rim + 6, (BUCKET_W - 16) as usize, 12, 6, Color::hex(0xff8a2a), 255);
+        c.rrect(bx + 12, rim + 7, (BUCKET_W - 24) as usize, 5, 3, Color::hex(0xffd27a), 255);
+        c.rrect(bx - 4, rim - 2, (BUCKET_W + 8) as usize, 7, 3, Color::hex(0x6b727c), 255);
+
+        // sparks
+        for s in &self.sparks {
+            let a = (s.life * 255 / s.max.max(1)).min(255) as u8;
+            let (x, y) = (s.x16 / 16 + sh, s.y16 / 16);
+            c.blend(x, y, s.col, a);
+            c.blend(x + 1, y, s.col, a / 2);
+            c.blend(x, y + 1, s.col, a / 2);
+        }
+        for f in &self.floaters {
+            let age = (now - f.born) as isize;
+            let a = (255 - age * 255 / 900).clamp(0, 255) as u8;
+            let tw = font::width(&f.text, 16, Weight::Semibold) as isize;
+            font::draw_alpha(c, f.x - tw / 2, f.y - age / 18, &f.text, 16, Weight::Semibold, f.col, a);
+        }
+
+        // HUD
+        let w = c.w as isize;
+        font::draw(c, 22, 14, &alloc::format!("{}", self.score), 34, Weight::Semibold, ui::WHITE);
+        font::draw(c, 24, 58, &alloc::format!("Best {}   Level {}", self.best, self.level), 13, Weight::Regular, Color::hex(0xc9b8aa));
+        for i in 0..3isize {
+            let on = (i as u8) < self.lives;
+            let (hx, hy) = (w - 34 - i * 30, 30);
+            if on {
+                soft_glow(c, hx, hy, 16, Color::hex(0xff7a1f), 120);
+            }
+            c.disc(hx, hy, 8, if on { Color::hex(0xff9a3c) } else { Color::hex(0x3a2a22) }, 255);
+            c.disc(hx, hy + 1, 4, if on { Color::hex(0xffe3a3) } else { Color::hex(0x2a1d18) }, 255);
+        }
+        if self.combo >= 3 {
+            let t = alloc::format!("Combo x{}", self.combo);
+            let tw = font::width(&t, 15, Weight::Semibold) as isize;
+            font::draw(c, (w - tw) / 2, 22, &t, 15, Weight::Semibold, Color::hex(0xffd27a));
+        }
+        if now - self.level_at < 1600 && self.level > 1 {
+            let t = alloc::format!("Level {}", self.level);
+            let tw = font::width(&t, 40, Weight::Light) as isize;
+            let a = (255 - (now - self.level_at) as isize * 255 / 1600).clamp(0, 255) as u8;
+            font::draw_alpha(c, (w - tw) / 2, self.h / 3, &t, 40, Weight::Light, ui::WHITE, a);
+        }
+
+        if self.over || !self.started {
+            c.blend_rect(0, 0, c.w, c.h, Color::rgb(0, 0, 0), 120);
+            let (title, sub) = if self.over {
+                ("The iron cooled", alloc::format!("You forged {} iron. Best: {}.", self.score, self.best))
+            } else {
+                ("Ember Catch", String::from("Catch the falling embers in the crucible. Dodge the water."))
+            };
+            let tw = font::width(title, 46, Weight::Light) as isize;
+            font::draw(c, (w - tw) / 2, self.h / 2 - 110, title, 46, Weight::Light, ui::WHITE);
+            let sw = font::width(&sub, 16, Weight::Regular) as isize;
+            font::draw(c, (w - sw) / 2, self.h / 2 - 36, &sub, 16, Weight::Regular, Color::hex(0xe6d6c8));
+            let hint = "Move with the mouse or the arrow keys. Five catches in a row start a combo.";
+            let hw = font::width(hint, 13, Weight::Regular) as isize;
+            font::draw(c, (w - hw) / 2, self.h / 2 - 8, hint, 13, Weight::Regular, Color::hex(0xb7a597));
+            let label = if self.over { "Play again" } else { "Play" };
+            let (bw, bh) = (180usize, 46usize);
+            let (bx, by) = ((w - bw as isize) / 2, self.h / 2 + 34);
+            let hot = ui::hovered(bx, by, bw, bh);
+            c.rrect(bx, by, bw, bh, 23, if hot { Color::hex(0xffad5c) } else { Color::hex(0xff8a3d) }, 255);
+            let lw = font::width(label, 16, Weight::Semibold) as isize;
+            font::draw(c, bx + (bw as isize - lw) / 2, by + 12, label, 16, Weight::Semibold, Color::hex(0x1a0f08));
+        }
+    }
+}
+
+/// Additive-looking radial glow: alpha falls off with the square of the distance.
+fn soft_glow(c: &mut Canvas, cx: isize, cy: isize, r: isize, col: Color, max_a: u32) {
+    let r = r.max(1);
+    let v = crate::canvas::pack(col);
+    let (w, h) = (c.w as isize, c.h as isize);
+    for y in (cy - r).max(0)..(cy + r).min(h) {
+        let dy = y - cy;
+        for x in (cx - r).max(0)..(cx + r).min(w) {
+            let dx = x - cx;
+            let d2 = dx * dx + dy * dy;
+            if d2 >= r * r {
+                continue;
+            }
+            let f = (r * r - d2) as u32 * 255 / (r * r) as u32; // 1 at the centre, 0 at the edge
+            let a = f * f / 255 * max_a.min(255) / 255;
+            if a > 0 {
+                let p = &mut c.px[(y * w + x) as usize];
+                *p = crate::canvas::blend_px(*p, v, a);
+            }
         }
     }
 }

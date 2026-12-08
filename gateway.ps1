@@ -40,8 +40,41 @@ function Send-Text($ctx, [int]$status, [string]$contentType, [string]$body, [str
     $ctx.Response.OutputStream.Close()
 }
 
+# Ferrum AI asks a free online language model (Pollinations, no account or key)
+# through this helper. Only the question and the last few chat lines are sent.
+$aiSystem = "You are Ferrum AI, the assistant built into Ferrum OS, an x86-64 operating system written from scratch in Rust " +
+    "(preemptive scheduler, paging, its own TCP/IP stack, web browser, firewall). Answer clearly and helpfully in plain text: " +
+    "no markdown, no tables, no code fences. Keep answers under 150 words unless asked for more. " +
+    "If the user writes in Roman Urdu, answer in Roman Urdu."
+
+function Ask-AI([string]$q, [string]$ctx) {
+    $prompt = $q
+    if ($ctx) { $prompt = "Conversation so far:`n$ctx`n`nUser: $q" }
+    if ($prompt.Length -gt 1800) { $prompt = $prompt.Substring($prompt.Length - 1800) }
+    $u = "https://text.pollinations.ai/" + [Uri]::EscapeDataString($prompt) +
+         "?model=openai&private=true&system=" + [Uri]::EscapeDataString($aiSystem)
+    $r = Invoke-WebRequest -Uri $u -UseBasicParsing -UserAgent $agent -TimeoutSec 45
+    $t = [string]$r.Content
+    # plain text for Ferrum's renderer: drop markdown emphasis and headings
+    $t = [regex]::Replace($t, '\*\*|__|`+', "")
+    $t = [regex]::Replace($t, "(?m)^#+\s*", "")
+    $t = [regex]::Replace($t, "(?m)^\s*[-*]\s+", "- ")
+    return $t.Trim()
+}
+
 while ($listener.IsListening) {
     $ctx = $listener.GetContext()
+    if ($ctx.Request.Url.AbsolutePath -eq "/ai") {
+        try {
+            $answer = Ask-AI $ctx.Request.QueryString["q"] $ctx.Request.QueryString["ctx"]
+            Send-Text $ctx 200 "text/plain; charset=utf-8" $answer $null
+            Write-Host ("  AI answered ({0} chars)" -f $answer.Length)
+        } catch {
+            Send-Text $ctx 502 "text/plain" ("AI service unavailable: " + $_.Exception.Message) $null
+            Write-Host "  AI failed: $($_.Exception.Message)" -ForegroundColor Red
+        }
+        continue
+    }
     $url = $ctx.Request.QueryString["url"]
     if ($ctx.Request.Url.AbsolutePath -ne "/fetch" -or -not $url) {
         Send-Text $ctx 200 "text/plain" "Ferrum gateway OK" $null
@@ -59,6 +92,24 @@ while ($listener.IsListening) {
         $html = [regex]::Replace($html, "(?is)<style\b.*?</style>", "")
         $html = [regex]::Replace($html, "(?is)<svg\b.*?</svg>", "")
         $html = [regex]::Replace($html, "(?is)<!--.*?-->", "")
+        # reading view: keep the page's main content, drop menus and footers
+        if ($type -like "*html*") {
+            $title = [regex]::Match($html, "(?is)<title\b[^>]*>.*?</title>").Value
+            $main = [regex]::Match($html, "(?is)<main\b.*</main>").Value
+            if (-not $main) { $main = [regex]::Match($html, "(?is)<article\b.*</article>").Value }
+            if ($main.Length -gt 2000) { $html = $title + $main }
+            # Wikipedia: start at the article itself (skip the language menu and tools)
+            $at = $html.IndexOf('id="mw-content-text"')
+            if ($at -gt 0) {
+                $h1 = [regex]::Match($html, "(?is)<h1\b.*?</h1>").Value
+                $html = $title + $h1 + "<div " + $html.Substring($at)
+            }
+            foreach ($tag in "nav", "footer", "aside", "form", "noscript") {
+                $html = [regex]::Replace($html, "(?is)<$tag\b.*?</$tag>", "")
+            }
+            # Wikipedia: no [edit] links, no table-of-contents toggles
+            $html = [regex]::Replace($html, '(?is)<span class="mw-editsection">.*?</span>\s*</span>', "")
+        }
         if ($html.Length -gt 1500000) { $html = $html.Substring(0, 1500000) }
         Send-Text $ctx 200 $type $html $final
         Write-Host ("  {0}  {1} KB" -f $url, [int]($html.Length / 1024))
