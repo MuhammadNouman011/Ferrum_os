@@ -28,7 +28,8 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Ferrum Browser:** its own HTML engine (tokenizer, entities, word-wrap layout) with links, history and search
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** an offline assistant that answers OS questions, reads live kernel data, runs commands in plain English and looks things up on Wikipedia
-- **A desktop:** compositing window manager, dock, launcher with search, notifications, three themes and 15 apps
+- **A desktop in Full HD:** compositing window manager, dock, launcher with search, right-click menu, notifications, three themes and 15 apps
+- **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
 ## Screenshots
@@ -63,6 +64,9 @@ Press any key at the lock screen, and you're on the desktop.
 | `F11` | Maximise the focused window |
 | `F12` | Lock the screen |
 | `Ctrl+Alt+F` | Leave QEMU full screen |
+
+With the mouse: **right-click** the desktop for a quick menu, **double-click** a title bar (or drag a window to the
+top edge) to maximise it, and use the **wheel** to scroll pages. Buttons and links light up under the pointer.
 
 `Ferrum.bat` also starts `gateway.ps1`, a tiny helper that lets the browser open HTTPS sites (see [Networking](#networking)).
 
@@ -117,7 +121,8 @@ flowchart TB
 
 | Area | What Ferrum does |
 |---|---|
-| Boot | `bootloader` 0.11 enters 64-bit long mode; the kernel measures its own boot time with the TSC, calibrated against the PIT |
+| Boot | `bootloader` 0.11 enters 64-bit long mode (its BIOS stage is patched to pick a 1920x1080 VESA mode); the kernel measures its own boot time with the TSC, calibrated against the PIT |
+| Graphics | Double-buffered compositor: cached background, dock and top bar layers, cached shadow masks, packed-pixel blending, dirty-row screen updates |
 | CPU | GDT and TSS (with a separate double-fault stack), IDT with exception handlers, remapped 8259 PIC, a 1000 Hz timer |
 | Memory | Bitmap physical frame allocator, 4-level page tables, NX protection, a kernel heap sized from RAM, contiguous DMA buffers |
 | Processes | Preemptive context switching from the timer interrupt, process table, sleeping, blocking, priorities, CPU accounting |
@@ -231,7 +236,7 @@ kernel/src/
   labsim.rs        OS algorithm simulators
 src/main.rs        host-side launcher (builds images, starts QEMU)
 build.rs           creates the BIOS and UEFI disk images
-vendor/bootloader  bootloader 0.11, patched to build on low-memory machines
+vendor/bootloader  bootloader 0.11, patched to build on low-memory machines and to boot in Full HD
 gateway.ps1        HTTPS helper for the browser
 Ferrum.bat         Windows launcher
 ```

@@ -62,8 +62,9 @@ pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     // Map all physical memory into our address space, so we can edit page tables.
     config.mappings.physical_memory = Some(Mapping::Dynamic);
     config.kernel_stack_size = 256 * 1024;
-    config.frame_buffer.minimum_framebuffer_width = Some(1280);
-    config.frame_buffer.minimum_framebuffer_height = Some(720);
+    // Full HD: shown 1:1 on a 1920x1080 screen, so nothing gets stretched or blurred
+    config.frame_buffer.minimum_framebuffer_width = Some(1920);
+    config.frame_buffer.minimum_framebuffer_height = Some(1080);
     config
 };
 

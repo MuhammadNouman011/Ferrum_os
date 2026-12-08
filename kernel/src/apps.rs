@@ -29,15 +29,15 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
-        AppKind::Browser => (sw.saturating_sub(240).min(1000), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 80).min(580)),
-        AppKind::Assistant => (640, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(540)),
-        AppKind::Security => (860, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(560)),
-        AppKind::Network => (720, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(540)),
+        AppKind::Browser => (sw.saturating_sub(240).min(1360), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 80).min(740)),
+        AppKind::Assistant => (720, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(720)),
+        AppKind::Security => (900, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(640)),
+        AppKind::Network => (760, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(620)),
     }
 }
 
 pub fn terminal_size(sw: usize, sh: usize) -> (usize, usize) {
-    (sw.saturating_sub(400).min(900), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(560))
+    (sw.saturating_sub(420).min(1180), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(740))
 }
 
 pub enum App {
@@ -151,6 +151,21 @@ impl App {
             App::Settings(s) => s.on_click(x, y),
             App::TaskManager(t) => t.on_click(x, y),
             App::Lab(l) => l.on_click(x, y),
+            _ => {}
+        }
+    }
+
+    /// The mouse wheel turned over this window (positive = scroll down).
+    pub fn on_wheel(&mut self, steps: i32) {
+        match self {
+            App::Browser(b) => b.scroll_by(steps as isize * 90),
+            App::Assistant(a) => a.on_wheel(steps),
+            App::Files(_) | App::TaskManager(_) => {
+                let key = if steps > 0 { Key::Down } else { Key::Up };
+                for _ in 0..steps.unsigned_abs().min(8) {
+                    self.on_key(key);
+                }
+            }
             _ => {}
         }
     }

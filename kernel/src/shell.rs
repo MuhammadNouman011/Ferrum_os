@@ -168,6 +168,11 @@ pub fn execute(line: &str) {
         "pagesim" => crate::labcmd::pagesim(&args),
         "sem" => crate::labcmd::sem(),
         "xray" => crate::desktop::toggle_xray(),
+        "perf" => {
+            let on = !crate::desktop::PERF_LOG.load(core::sync::atomic::Ordering::Relaxed);
+            crate::desktop::PERF_LOG.store(on, core::sync::atomic::Ordering::Relaxed);
+            tprintln!("frame timing report on the serial port: {}", if on { "on" } else { "off" });
+        }
         // OS Lab algorithms
         "schedsim" => crate::labsim::schedsim(&args),
         "banker" => crate::labsim::banker(&args),

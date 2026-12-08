@@ -246,6 +246,65 @@ pub struct Desktop {
     lock_error_until: u64,
     /// text typed into the launcher's search field
     query: String,
+    /// wallpaper + widgets, rebuilt at most once a second
+    bg: Canvas,
+    bg_key: u64,
+    /// pixels of the dock area (rows from `dock_strip_top` down) when nothing covers it
+    dock_cache: Vec<u32>,
+    dock_key: u64,
+    /// the top bar as drawn over the background
+    top_cache: Canvas,
+    top_key: u64,
+    /// pixels under the mouse cursor, so moving it only touches a tiny area
+    cursor_save: Vec<u32>,
+    cursor_rect: (usize, usize, usize, usize),
+    /// a click, wheel turn or drag happened: redraw now
+    acted: bool,
+    /// right-click menu, opened at this point
+    menu: Option<(isize, isize)>,
+    /// for double-clicking a title bar
+    last_title_click: u64,
+    last_title_kind: Option<AppKind>,
+}
+
+/// Right-click menu on the desktop.
+const MENU: [(&str, Icon); 7] = [
+    ("Open Terminal", Icon::Terminal),
+    ("Ferrum Browser", Icon::Browser),
+    ("Ask Ferrum AI", Icon::Assistant),
+    ("Next theme", Icon::Paint),
+    ("Settings", Icon::Settings),
+    ("X-Ray mode", Icon::Monitor),
+    ("Lock screen", Icon::Security),
+];
+const MENU_W: usize = 236;
+const MENU_ROW: usize = 36;
+
+/// Frame-time profile (TSC cycles per stage), printed to the serial port.
+pub static PERF: [core::sync::atomic::AtomicU64; 8] = [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+const PERF_NAMES: [&str; 8] = ["wallpaper", "widgets", "app render", "windows", "bars", "overlay", "blit", "frames"];
+fn perf_add(i: usize, since: u64) -> u64 {
+    let now = time::rdtsc();
+    PERF[i].fetch_add(now - since, Ordering::Relaxed);
+    now
+}
+/// `perf` in the shell turns the frame-time report (on the serial port) on and off.
+pub static PERF_LOG: AtomicBool = AtomicBool::new(false);
+
+fn perf_report() {
+    if !PERF_LOG.load(Ordering::Relaxed) {
+        for p in &PERF {
+            p.store(0, Ordering::Relaxed);
+        }
+        return;
+    }
+    let frames = PERF[7].swap(0, Ordering::Relaxed).max(1);
+    let us = |c: u64| c * 1_000_000 / time::tsc_hz().max(1);
+    crate::serial_print!("[perf] {} frames:", frames);
+    for i in 0..7 {
+        crate::serial_print!(" {}={}us", PERF_NAMES[i], us(PERF[i].swap(0, Ordering::Relaxed)) / frames);
+    }
+    crate::serial_println!();
 }
 
 pub fn run() {
@@ -270,6 +329,18 @@ pub fn run() {
         lock_input: String::new(),
         lock_error_until: 0,
         query: String::new(),
+        bg: Canvas::new(w, h, palette::BG_TOP),
+        bg_key: u64::MAX,
+        dock_cache: Vec::new(),
+        dock_key: u64::MAX,
+        top_cache: Canvas::new(w, TOPBAR_H, palette::BG_TOP),
+        top_key: u64::MAX,
+        cursor_save: Vec::new(),
+        cursor_rect: (0, 0, 0, 0),
+        acted: false,
+        menu: None,
+        last_title_click: 0,
+        last_title_kind: None,
     };
     if crate::net::UP.load(Ordering::Relaxed) {
         notify("Network connected", "10.0.2.15 - open Ferrum Browser (F3) to surf the web");
@@ -279,12 +350,13 @@ pub fn run() {
     // an animated view needs its next frame. A full-screen redraw is expensive,
     // so an idle desktop should leave the CPU to the idle process.
     let mut last_frame = 0u64;
-    let mut last_input = u64::MAX;
+    let mut last_keys = u64::MAX;
     let mut last_term = u64::MAX;
+    let mut last_report = 0u64;
+    let mut was_hot = false;
     loop {
         let start = interrupts::ticks();
-        let input = interrupts::KEY_IRQS.load(Ordering::Relaxed)
-            + interrupts::MOUSE_IRQS.load(Ordering::Relaxed);
+        let keys = interrupts::KEY_IRQS.load(Ordering::Relaxed);
         mouse::poll();
         let moved = mouse::DIRTY.swap(false, Ordering::Relaxed);
         d.handle_keys();
@@ -293,7 +365,7 @@ pub fn run() {
         if LOCK_REQUEST.swap(false, Ordering::Relaxed) {
             d.lock();
         }
-        let mut dirty = moved || input != last_input || !d.toasts.is_empty();
+        let mut dirty = keys != last_keys || core::mem::take(&mut d.acted) || !d.toasts.is_empty();
         if let Some(kind) = OPEN_REQUEST.lock().take() {
             if !d.locked {
                 d.open(kind);
@@ -312,7 +384,7 @@ pub fn run() {
         let animating = d.windows.iter().any(|w| start.saturating_sub(w.born) < ANIM_MS + 40)
             || d.windows.iter().any(|w| !w.minimized && w.app.wants_frames())
             || d.locked;
-        let interval = if d.drag.is_some() || moved {
+        let interval = if d.drag.is_some() {
             16
         } else if animating || XRAY.load(Ordering::Relaxed) || visible(AppKind::Game) {
             33
@@ -321,18 +393,40 @@ pub fn run() {
         } else {
             500
         };
-        if dirty || start - last_frame >= interval {
+        // Where hovering changes the picture at once (dock, menus, top bar) the
+        // whole screen follows the mouse; elsewhere only the cursor moves at full
+        // speed and hover effects catch up every 50 ms.
+        let my = mouse::Y.load(Ordering::Relaxed).max(0) as usize;
+        let hot = d.launcher_open || d.menu.is_some() || d.locked || my >= d.dock_strip_top() || my < TOPBAR_H;
+        let hover_due = moved && (hot || was_hot || start - last_frame >= 50);
+        if dirty || hover_due || start - last_frame >= interval {
             d.compose();
+            let t = time::rdtsc();
             gfx::with_display(|disp| disp.blit(&d.screen, 0, 0, w, h));
+            perf_add(6, t);
+            PERF[7].fetch_add(1, Ordering::Relaxed);
             last_frame = start;
-            last_input = input;
+            last_keys = keys;
             last_term = term_v;
+        } else if moved {
+            let old = d.remove_cursor();
+            d.put_cursor();
+            let new = d.cursor_rect;
+            gfx::with_display(|disp| {
+                disp.blit(&d.screen, old.0, old.1, old.2, old.3);
+                disp.blit(&d.screen, new.0, new.1, new.2, new.3);
+            });
         }
+        was_hot = hot;
         // up to 60 frames per second while the mouse moves, ~30 otherwise;
         // give the CPU back while waiting
+        if start / 3000 != last_report {
+            last_report = start / 3000;
+            perf_report();
+        }
         let spent = interrupts::ticks() - start;
-        let budget = if d.drag.is_some() || moved { 16 } else { 33 };
-        task::sleep_ms((budget as u64).saturating_sub(spent).max(4));
+        // check for input ~80 times a second; drawing only happens when needed
+        task::sleep_ms(12u64.saturating_sub(spent).max(4));
     }
 }
 
@@ -508,13 +602,47 @@ impl Desktop {
         let buttons = mouse::BUTTONS.load(Ordering::Relaxed);
         let left = buttons & 1 != 0;
         let pressed = mouse::take_press() || (left && self.prev_buttons & 1 == 0);
+        let wheel = mouse::take_wheel();
+        let right = mouse::take_right_press();
+        if buttons != self.prev_buttons || pressed || wheel != 0 || right {
+            self.acted = true;
+        }
         self.prev_buttons = buttons;
 
+        // the wheel scrolls the window under the mouse, even if it isn't focused
+        if wheel != 0 && !self.locked && !self.launcher_open {
+            if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.contains(mx, my)) {
+                self.windows[i].app.on_wheel(wheel);
+            }
+        }
+        // right click on the empty desktop opens the menu
+        if right && !self.locked {
+            let empty = my >= TOPBAR_H as isize
+                && !self.launcher_open
+                && !XRAY.load(Ordering::Relaxed)
+                && self.dock_hit(mx, my).is_none()
+                && !self.windows.iter().any(|w| !w.minimized && w.contains(mx, my));
+            self.menu = if empty { Some((mx, my)) } else { None };
+            return;
+        }
+
         if !left {
+            // dropping a window on the top edge maximises it (snap)
+            if let Some(Drag::Move(..)) = self.drag {
+                if my <= TOPBAR_H as isize + 2 {
+                    if let Some(i) = self.top_visible() {
+                        if self.windows[i].restore.is_none() {
+                            self.toggle_maximize(i);
+                        }
+                    }
+                }
+                self.acted = true;
+            }
             self.drag = None;
         }
         match self.drag {
             Some(Drag::Move(ox, oy)) => {
+                self.acted = true;
                 if let Some(i) = self.top_visible() {
                     let (sw, sh) = (self.w as isize, self.h as isize);
                     let w = &mut self.windows[i];
@@ -524,6 +652,7 @@ impl Desktop {
                 return;
             }
             Some(Drag::Content) => {
+                self.acted = true;
                 if let Some(i) = self.top_visible() {
                     let w = &mut self.windows[i];
                     w.app.on_drag(mx - w.x, my - w.y - TITLE_H as isize);
@@ -543,6 +672,15 @@ impl Desktop {
         }
         if XRAY.load(Ordering::Relaxed) {
             toggle_xray(); // click anywhere leaves X-Ray mode
+            return;
+        }
+        if let Some((ox, oy)) = self.menu.take() {
+            let (x, y) = self.menu_pos(ox, oy);
+            for i in 0..MENU.len() {
+                if ui::inside(mx, my, x + 6, y + 6 + (i * MENU_ROW) as isize, MENU_W - 12, MENU_ROW) {
+                    self.menu_action(i);
+                }
+            }
             return;
         }
 
@@ -593,8 +731,22 @@ impl Desktop {
                     self.minimize(top);
                 } else if (mx - zx).abs() <= 8 && (my - zy).abs() <= 8 {
                     self.toggle_maximize(top);
-                } else if w.restore.is_none() {
-                    self.drag = Some(Drag::Move(mx - w.x, my - w.y));
+                } else {
+                    // double-click the title bar to maximise / restore
+                    let now = interrupts::ticks();
+                    let kind = w.kind;
+                    let free = w.restore.is_none();
+                    let off = (mx - w.x, my - w.y);
+                    if now.saturating_sub(self.last_title_click) < 450 && self.last_title_kind == Some(kind) {
+                        self.last_title_click = 0;
+                        self.toggle_maximize(top);
+                    } else {
+                        self.last_title_click = now;
+                        self.last_title_kind = Some(kind);
+                        if free {
+                            self.drag = Some(Drag::Move(off.0, off.1));
+                        }
+                    }
                 }
             } else {
                 let (lx, ly) = (mx - w.x, my - w.y - TITLE_H as isize);
@@ -693,46 +845,223 @@ impl Desktop {
     // ---- drawing --------------------------------------------------------------------
 
     fn compose(&mut self) {
-        self.screen.px.copy_from_slice(&self.wallpaper.px);
+        let mut t = time::rdtsc();
+        ui::HAND.store(false, Ordering::Relaxed);
         if self.locked {
+            self.screen.px.copy_from_slice(&self.wallpaper.px);
             self.draw_lock_screen();
-            self.draw_cursor();
+            self.put_cursor();
             return;
         }
-        self.draw_widgets();
+        // layer 1: wallpaper + widgets; the widgets only change once a second
+        let bg_key = (time::uptime_us() / 1_000_000) << 4 | self.theme as u64;
+        if bg_key != self.bg_key {
+            self.bg.px.copy_from_slice(&self.wallpaper.px);
+            Self::draw_widgets(self.w, &mut self.bg);
+            self.bg_key = bg_key;
+            t = perf_add(1, t);
+        }
+        self.screen.px.copy_from_slice(&self.bg.px);
+        t = perf_add(0, t);
 
+        // layer 2: the dock. When no window reaches down to it, it can be drawn
+        // before the windows, and its pixels reused until something in it changes.
+        let y0 = self.dock_strip_top();
+        // a window's shadow reaches ~32 px below it; while opening it also sits 28 px lower
+        let now = interrupts::ticks();
+        let dock_free = !self.windows.iter().any(|w| {
+            let reach = if now.saturating_sub(w.born) < ANIM_MS { 64 } else { 34 };
+            !w.minimized && w.y + w.h() as isize + reach > y0 as isize
+        });
+        if dock_free {
+            let key = self.dock_key();
+            let n = (self.h - y0) * self.w;
+            if key == self.dock_key && self.dock_cache.len() == n {
+                self.screen.px[y0 * self.w..].copy_from_slice(&self.dock_cache);
+            } else {
+                self.draw_dock();
+                self.dock_cache.clear();
+                self.dock_cache.extend_from_slice(&self.screen.px[y0 * self.w..]);
+                self.dock_key = key;
+            }
+            t = perf_add(4, t);
+        }
+
+        // layer 3: windows, back to front. The app under the mouse learns where
+        // the pointer is, so its buttons and links can light up.
         let top = self.top_visible();
+        let mx = mouse::X.load(Ordering::Relaxed) as isize;
+        let my = mouse::Y.load(Ordering::Relaxed) as isize;
+        let down = mouse::BUTTONS.load(Ordering::Relaxed) & 1 != 0;
+        let under = if self.launcher_open || self.menu.is_some() {
+            None
+        } else {
+            self.windows.iter().rposition(|w| !w.minimized && w.contains(mx, my))
+        };
         for i in 0..self.windows.len() {
             if self.windows[i].minimized {
                 continue;
             }
             let focused = Some(i) == top;
             let w = &mut self.windows[i];
+            if Some(i) == under {
+                ui::set_pointer(mx - w.x, my - w.y - TITLE_H as isize, down);
+            }
             w.app.render(&mut w.content, focused);
+            ui::clear_pointer();
+            t = perf_add(2, t);
             let age = interrupts::ticks().saturating_sub(self.windows[i].born);
             if age < ANIM_MS {
                 draw_window_animated(&mut self.screen, &mut self.windows[i], focused, age);
             } else {
                 draw_window(&mut self.screen, &self.windows[i], focused);
             }
+            t = perf_add(3, t);
         }
 
-        self.draw_topbar();
-        self.draw_dock();
+        // dragging a window to the top edge: preview where it will snap
+        if let Some(Drag::Move(..)) = self.drag {
+            let can = top.map(|i| self.windows[i].app.resizable()).unwrap_or(false);
+            if my <= TOPBAR_H as isize + 2 && can {
+                let ph = self.h - TOPBAR_H - TASKBAR_H - 10;
+                self.screen.rrect(8, TOPBAR_H as isize + 8, self.w - 16, ph, 14, ui::accent(), 45);
+                self.screen.rrect_outline(8, TOPBAR_H as isize + 8, self.w - 16, ph, 14, ui::accent(), 200);
+            }
+        }
+
+        // layer 4: the top bar, cached until the second, focus or menu changes
+        let tkey = bg_key
+            ^ (self.focused().map(|k| k as u64 + 1).unwrap_or(0) << 40)
+            ^ ((self.launcher_open as u64) << 50);
+        if tkey != self.top_key || self.top_cache.w != self.w {
+            let mut strip = core::mem::replace(&mut self.top_cache, Canvas::new(0, 0, palette::BG_TOP));
+            if strip.w != self.w || strip.h != TOPBAR_H {
+                strip = Canvas::new(self.w, TOPBAR_H, palette::BG_TOP);
+            }
+            strip.px.copy_from_slice(&self.bg.px[..self.w * TOPBAR_H]);
+            self.draw_topbar(&mut strip);
+            self.top_cache = strip;
+            self.top_key = tkey;
+        }
+        self.screen.px[..self.w * TOPBAR_H].copy_from_slice(&self.top_cache.px);
+        if my < TOPBAR_H as isize && mx < 140 {
+            ui::HAND.store(true, Ordering::Relaxed);
+        }
+
+        if !dock_free {
+            self.draw_dock();
+        }
+        if !self.launcher_open && self.dock_hit(mx, my).is_some() {
+            ui::HAND.store(true, Ordering::Relaxed);
+        }
+        t = perf_add(4, t);
         if self.launcher_open {
             self.draw_launcher();
+        }
+        if self.menu.is_some() {
+            self.draw_menu();
         }
         self.draw_toasts();
         if XRAY.load(Ordering::Relaxed) {
             self.xray.draw(&mut self.screen);
         }
-        self.draw_cursor();
+        self.put_cursor();
+        perf_add(5, t);
     }
 
-    fn draw_cursor(&mut self) {
+    /// First screen row of the dock area (its tooltip and shadow included).
+    fn dock_strip_top(&self) -> usize {
+        let (_, dy, _, _) = self.dock_rect();
+        (dy - 50).max(0) as usize
+    }
+
+    /// Everything the dock's picture depends on.
+    fn dock_key(&self) -> u64 {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
-        draw_cursor(&mut self.screen, mx, my);
+        let hover = if self.launcher_open { None } else { self.dock_hit(mx, my) };
+        let mut k = self.theme as u64;
+        k = k * 64 + hover.map(|h| h as u64 + 1).unwrap_or(0);
+        k = k * 64 + self.focused().map(|f| f as u64 + 1).unwrap_or(0);
+        for (i, kind) in AppKind::ALL.iter().enumerate() {
+            if self.windows.iter().any(|w| w.kind == *kind) {
+                k ^= 1 << (20 + i);
+            }
+        }
+        k
+    }
+
+    /// Saves the pixels under the mouse, then draws the cursor there.
+    fn put_cursor(&mut self) {
+        let mx = mouse::X.load(Ordering::Relaxed) as isize;
+        let my = mouse::Y.load(Ordering::Relaxed) as isize;
+        let x0 = (mx - 8).max(0) as usize;
+        let y0 = (my - 2).max(0) as usize;
+        let x1 = ((mx + 22).max(0) as usize).min(self.w).max(x0);
+        let y1 = ((my + 26).max(0) as usize).min(self.h).max(y0);
+        self.cursor_save.clear();
+        for y in y0..y1 {
+            self.cursor_save.extend_from_slice(&self.screen.px[y * self.w + x0..y * self.w + x1]);
+        }
+        self.cursor_rect = (x0, y0, x1 - x0, y1 - y0);
+        if ui::HAND.load(Ordering::Relaxed) {
+            draw_hand(&mut self.screen, mx, my);
+        } else {
+            draw_cursor(&mut self.screen, mx, my);
+        }
+    }
+
+    /// Puts back what was under the cursor; returns the area that changed.
+    fn remove_cursor(&mut self) -> (usize, usize, usize, usize) {
+        let (x0, y0, w, h) = self.cursor_rect;
+        for row in 0..h {
+            let d = (y0 + row) * self.w + x0;
+            self.screen.px[d..d + w].copy_from_slice(&self.cursor_save[row * w..row * w + w]);
+        }
+        self.cursor_rect
+    }
+
+    fn menu_pos(&self, ox: isize, oy: isize) -> (isize, isize) {
+        let h = (MENU.len() * MENU_ROW + 12) as isize;
+        let x = ox.min(self.w as isize - MENU_W as isize - 8);
+        let y = oy.min((self.h - TASKBAR_H) as isize - h - 8).max(TOPBAR_H as isize + 4);
+        (x, y)
+    }
+
+    fn menu_action(&mut self, i: usize) {
+        match i {
+            0 => self.open(AppKind::Terminal),
+            1 => self.open(AppKind::Browser),
+            2 => self.open(AppKind::Assistant),
+            3 => ui::set_theme(ui::theme_index() + 1),
+            4 => self.open(AppKind::Settings),
+            5 => toggle_xray(),
+            _ => self.lock(),
+        }
+    }
+
+    fn draw_menu(&mut self) {
+        let Some((ox, oy)) = self.menu else { return };
+        let (x, y) = self.menu_pos(ox, oy);
+        let mx = mouse::X.load(Ordering::Relaxed) as isize;
+        let my = mouse::Y.load(Ordering::Relaxed) as isize;
+        let h = MENU.len() * MENU_ROW + 12;
+        let s = &mut self.screen;
+        s.shadow(x, y, MENU_W, h, 12, 18, 130);
+        s.rrect(x, y, MENU_W, h, 12, Color::hex(0x161922), 246);
+        s.rrect_outline(x, y, MENU_W, h, 12, ui::WHITE, 34);
+        for (i, (label, icon)) in MENU.iter().enumerate() {
+            let iy = y + 6 + (i * MENU_ROW) as isize;
+            if ui::inside(mx, my, x + 6, iy, MENU_W - 12, MENU_ROW) {
+                s.rrect(x + 6, iy, MENU_W - 12, MENU_ROW, 8, ui::accent(), 110);
+                ui::HAND.store(true, Ordering::Relaxed);
+            }
+            ui::icon(s, x + 14, iy + 6, 24, *icon);
+            s.text(x + 48, iy + 9, label, FontSize::Small, false, ui::WHITE);
+            if i == 2 || i == 5 {
+                s.fill_rect(x + 14, iy + MENU_ROW as isize, MENU_W - 28, 1, Color::hex(0x2c3140));
+            }
+        }
     }
 
     fn draw_lock_screen(&mut self) {
@@ -780,11 +1109,10 @@ impl Desktop {
     }
 
     /// Desktop widgets on the right: a big clock and live kernel stats.
-    fn draw_widgets(&mut self) {
+    fn draw_widgets(sw: usize, s: &mut Canvas) {
         let (cw, ch) = (300usize, 156usize);
-        let x = (self.w - cw - 28) as isize;
+        let x = (sw - cw - 28) as isize;
         let y = TOPBAR_H as isize + 22;
-        let s = &mut self.screen;
         ui::glass(s, x, y, cw, ch, 18);
         let (hh, mm, _) = time::rtc_time();
         let clock = alloc::format!("{hh:02}:{mm:02}");
@@ -819,11 +1147,10 @@ impl Desktop {
         s.text(rx, y2 + 116, "threats", FontSize::Small, false, Color::hex(0xc8ccd6));
     }
 
-    fn draw_topbar(&mut self) {
+    fn draw_topbar(&self, s: &mut Canvas) {
         let w = self.w;
         let focused = self.focused();
         let launcher = self.launcher_open;
-        let s = &mut self.screen;
         s.blend_rect(0, 0, w, TOPBAR_H, ui::GLASS, 190);
         s.blend_rect(0, TOPBAR_H as isize - 1, w, 1, ui::WHITE, 18);
 
@@ -964,6 +1291,7 @@ impl Desktop {
         for (i, kind) in apps.iter().enumerate() {
             let (ix, iy) = launcher_cell(x, y, i);
             if ui::inside(mx, my, ix, iy, 110, 96) {
+                ui::HAND.store(true, Ordering::Relaxed);
                 s.rrect(ix, iy, 110, 96, 14, ui::WHITE, 22);
             }
             if i == 0 && !self.query.is_empty() {
@@ -978,6 +1306,9 @@ impl Desktop {
         for (i, (label, _)) in POWER.iter().enumerate() {
             let (bx, by, bw, bh) = power_button(x, y, i);
             let hot = ui::inside(mx, my, bx, by, bw, bh);
+            if hot {
+                ui::HAND.store(true, Ordering::Relaxed);
+            }
             let bg = if hot { ui::accent() } else { Color::hex(0x252a36) };
             let fg = if hot { Color::hex(0x14100c) } else { ui::WHITE };
             ui::button(s, bx, by, bw, bh, label, bg, fg);
@@ -1175,6 +1506,49 @@ const CURSOR: [&str; 19] = [
     "      X..X  ",
     "       XX   ",
 ];
+
+/// Pointing hand, shown over anything clickable. The fingertip is the hot spot.
+const HAND_CURSOR: [&str; 18] = [
+    "     XX          ",
+    "    X..X         ",
+    "    X..X         ",
+    "    X..X         ",
+    "    X..XXX       ",
+    "    X..X..XXX    ",
+    "    X..X..X..XX  ",
+    "XXX X..X..X..X.X ",
+    "X..XX........X..X",
+    "X...X...........X",
+    " X..............X",
+    "  X.............X",
+    "  X............X ",
+    "   X...........X ",
+    "   X..........X  ",
+    "    X.........X  ",
+    "    X........X   ",
+    "    XXXXXXXXXX   ",
+];
+
+fn draw_hand(s: &mut Canvas, x: isize, y: isize) {
+    let x = x - 5;
+    for (dy, row) in HAND_CURSOR.iter().enumerate() {
+        for (dx, ch) in row.bytes().enumerate() {
+            if ch != b' ' {
+                s.blend(x + dx as isize + 1, y + dy as isize + 2, Color::rgb(0, 0, 0), 70);
+            }
+        }
+    }
+    for (dy, row) in HAND_CURSOR.iter().enumerate() {
+        for (dx, ch) in row.bytes().enumerate() {
+            let c = match ch {
+                b'X' => Color::hex(0x101010),
+                b'.' => Color::hex(0xffffff),
+                _ => continue,
+            };
+            s.put(x + dx as isize, y + dy as isize, c);
+        }
+    }
+}
 
 fn draw_cursor(s: &mut Canvas, x: isize, y: isize) {
     // soft shadow first, then the arrow

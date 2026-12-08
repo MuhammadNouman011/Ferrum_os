@@ -128,9 +128,52 @@ pub fn glass(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
 /// A rounded push button. Returns nothing; hit-testing is done by the caller
 /// with `inside`.
 pub fn button(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, label: &str, bg: Color, fg: Color) {
+    let hot = hovered(x, y, w, h);
+    let bg = if !hot {
+        bg
+    } else if PTR_DOWN.load(Ordering::Relaxed) {
+        bg.mix(Color::rgb(0, 0, 0), 50) // pressed
+    } else {
+        bg.mix(WHITE, 36) // hover
+    };
     c.rrect(x, y, w, h, 8, bg, 255);
+    if hot {
+        c.rrect_outline(x, y, w, h, 8, accent(), 200);
+    }
     let tw = Canvas::text_width(label, FontSize::Small) as isize;
     c.text(x + (w as isize - tw) / 2, y + (h as isize - 16) / 2, label, FontSize::Small, true, fg);
+}
+
+// ---- pointer (for hover and press effects) ------------------------------------------
+//
+// Before an app draws, the desktop stores where the mouse is inside that app's
+// content (or -1 when the mouse is elsewhere). Buttons light up under it, and
+// anything clickable can ask for the hand cursor.
+
+pub static PTR_X: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(-1);
+pub static PTR_Y: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(-1);
+pub static PTR_DOWN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Set while drawing when the mouse is over something clickable.
+pub static HAND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_pointer(x: isize, y: isize, down: bool) {
+    PTR_X.store(x, Ordering::Relaxed);
+    PTR_Y.store(y, Ordering::Relaxed);
+    PTR_DOWN.store(down, Ordering::Relaxed);
+}
+
+pub fn clear_pointer() {
+    set_pointer(-1, -1, false);
+}
+
+/// The mouse is over this rectangle of the canvas being drawn. Marks it clickable.
+pub fn hovered(x: isize, y: isize, w: usize, h: usize) -> bool {
+    let (px, py) = (PTR_X.load(Ordering::Relaxed), PTR_Y.load(Ordering::Relaxed));
+    let hot = px >= 0 && inside(px, py, x, y, w, h);
+    if hot {
+        HAND.store(true, Ordering::Relaxed);
+    }
+    hot
 }
 
 pub fn inside(px: isize, py: isize, x: isize, y: isize, w: usize, h: usize) -> bool {

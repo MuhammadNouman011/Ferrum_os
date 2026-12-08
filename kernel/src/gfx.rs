@@ -75,6 +75,9 @@ pub struct Display {
     /// What the screen currently shows (one u32 per pixel), so `blit` can skip
     /// rows that did not change. Empty until the first full-screen blit.
     shadow: alloc::vec::Vec<u32>,
+    /// One converted row, so the framebuffer gets one big copy per row
+    /// instead of a few bytes at a time.
+    row: alloc::vec::Vec<u8>,
 }
 
 impl Display {
@@ -278,26 +281,26 @@ impl Display {
             }
             let base = y * self.info.stride * bpp;
             if fast24 {
-                let row = &mut self.buf[base + rx * 3..base + x1 * 3];
-                for (px, &v) in row.chunks_exact_mut(3).zip(&srow[rx..x1]) {
-                    let b = v.to_le_bytes();
+                self.row.resize((x1 - rx) * 3, 0);
+                for (px, &v) in self.row.chunks_exact_mut(3).zip(&srow[rx..x1]) {
                     if rgb {
-                        px.copy_from_slice(&[b[2], b[1], b[0]]);
+                        px[0] = (v >> 16) as u8;
+                        px[1] = (v >> 8) as u8;
+                        px[2] = v as u8;
                     } else {
-                        px.copy_from_slice(&b[..3]);
+                        px[0] = v as u8;
+                        px[1] = (v >> 8) as u8;
+                        px[2] = (v >> 16) as u8;
                     }
                 }
+                self.buf[base + rx * 3..base + x1 * 3].copy_from_slice(&self.row);
             } else if fast {
-                for x in rx..x1 {
-                    let v = srow[x];
-                    let v = if rgb {
-                        (v >> 16) & 0xff | (v & 0xff00) | (v & 0xff) << 16
-                    } else {
-                        v
-                    };
-                    let o = base + x * 4;
-                    self.buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+                self.row.resize((x1 - rx) * 4, 0);
+                for (px, &v) in self.row.chunks_exact_mut(4).zip(&srow[rx..x1]) {
+                    let v = if rgb { (v >> 16) & 0xff | (v & 0xff00) | (v & 0xff) << 16 } else { v };
+                    px.copy_from_slice(&v.to_le_bytes());
                 }
+                self.buf[base + rx * 4..base + x1 * 4].copy_from_slice(&self.row);
             } else {
                 for x in rx..x1 {
                     self.put_pixel(x, y, crate::canvas::unpack(srow[x]));
@@ -323,7 +326,7 @@ pub static DISPLAY: Mutex<Option<Display>> = Mutex::new(None);
 
 pub fn init(fb: &'static mut FrameBuffer) {
     let info = fb.info();
-    *DISPLAY.lock() = Some(Display { buf: fb.buffer_mut(), info, shadow: alloc::vec::Vec::new() });
+    *DISPLAY.lock() = Some(Display { buf: fb.buffer_mut(), info, shadow: alloc::vec::Vec::new(), row: alloc::vec::Vec::new() });
 }
 
 /// Runs `f` with the display, if there is one.

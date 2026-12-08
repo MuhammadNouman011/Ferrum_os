@@ -44,7 +44,7 @@ impl Canvas {
     pub fn blend(&mut self, x: isize, y: isize, c: Color, a: u8) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
             let i = y as usize * self.w + x as usize;
-            self.px[i] = pack(unpack(self.px[i]).mix(c, a));
+            self.px[i] = blend_px(self.px[i], pack(c), a as u32);
         }
     }
 
@@ -73,8 +73,9 @@ impl Canvas {
         let y1 = ((y + h as isize).max(0) as usize).min(self.h);
         for yy in y0..y1 {
             let row = yy * self.w;
+            let v = pack(c);
             for p in &mut self.px[row + x0..row + x1.max(x0)] {
-                *p = pack(unpack(*p).mix(c, a));
+                *p = blend_px(*p, v, a as u32);
             }
         }
     }
@@ -140,38 +141,36 @@ impl Canvas {
     /// ring outside the box is painted (the box itself is drawn on top later),
     /// using the distance to the rounded rectangle: darker close to the edge.
     pub fn shadow(&mut self, x: isize, y: isize, w: usize, h: usize, r: usize, spread: usize, strength: u8) {
-        let black = Color::rgb(0, 0, 0);
-        let box_y = y; // the box itself (drawn later) covers these rows
-        let y = y + spread as isize / 3;
-        let (wi, hi, r, sp) = (w as isize, h as isize, r as isize, spread.max(1) as isize);
-        // centre and half size (in 1/2 px so odd sizes stay exact)
-        let (cx2, cy2) = (2 * x + wi, 2 * y + hi);
-        let (hw2, hh2) = (wi - 2 * r, hi - 2 * r);
-        let y0 = (y - sp).max(0);
-        let y1 = (y + hi + sp).min(self.h as isize);
-        for py in y0..y1 {
-            let inner_row = py >= y + r && py < box_y + hi - r;
-            let mut px = (x - sp).max(0);
-            let x1 = (x + wi + sp).min(self.w as isize);
-            while px < x1 {
-                // skip the inside of the box quickly
-                if inner_row && px == x {
-                    px = x + wi;
-                    continue;
+        // The shape only depends on the size, so its alpha mask is computed once and
+        // cached; each frame then only darkens the pixels under the mask.
+        let mut cache = SHADOWS.lock();
+        let key = (w, h, r, spread, strength);
+        let idx = match cache.iter().position(|m| m.key == key) {
+            Some(i) => i,
+            None => {
+                if cache.len() >= 16 {
+                    cache.remove(0);
                 }
-                let qx = ((2 * px + 1 - cx2).abs() - hw2).max(0);
-                let qy = ((2 * py + 1 - cy2).abs() - hh2).max(0);
-                // distance outside the rounded box, in 1/16 px
-                let d16 = dist16_half(qx * qx + qy * qy) - r * 16;
-                if d16 < sp * 16 {
-                    // inside the shifted box (below the window): full strength
-                    let t = (sp * 16 - d16).min(sp * 16);
-                    let a = (strength as isize * t * t / (sp * sp * 256)) as u8;
-                    if a > 0 {
-                        self.blend(px, py, black, a);
+                cache.push(ShadowMask::build(w, h, r, spread, strength));
+                cache.len() - 1
+            }
+        };
+        let m = &cache[idx];
+        for (row, spans) in m.rows.iter().enumerate() {
+            let py = y + m.oy + row as isize;
+            if py < 0 || py >= self.h as isize {
+                continue;
+            }
+            let base = py as usize * self.w;
+            for &(start, ref alphas) in spans {
+                let px0 = x + m.ox + start as isize;
+                for (k, &a) in alphas.iter().enumerate() {
+                    let px = px0 + k as isize;
+                    if px >= 0 && (px as usize) < self.w {
+                        let p = &mut self.px[base + px as usize];
+                        *p = darken(*p, a as u32);
                     }
                 }
-                px += 1;
             }
         }
     }
@@ -446,3 +445,83 @@ pub fn dist16_half(q: isize) -> isize {
         isqrt(q as u64 * 64) as isize
     }
 }
+
+/// Fast blend of two packed 0xRRGGBB pixels; `a` = 0..=255 (opacity of `src`).
+#[inline]
+pub fn blend_px(dst: u32, src: u32, a: u32) -> u32 {
+    let a = a + (a >> 7); // 0..=256
+    let ia = 256 - a;
+    let rb = (((dst & 0xff00ff) * ia + (src & 0xff00ff) * a) >> 8) & 0xff00ff;
+    let g = (((dst & 0x00ff00) * ia + (src & 0x00ff00) * a) >> 8) & 0x00ff00;
+    rb | g
+}
+
+/// Darkens a packed pixel towards black by `a` (0..=255).
+#[inline]
+pub fn darken(p: u32, a: u32) -> u32 {
+    let ia = 256 - (a + (a >> 7));
+    ((((p & 0xff00ff) * ia) >> 8) & 0xff00ff) | ((((p & 0x00ff00) * ia) >> 8) & 0x00ff00)
+}
+
+/// A drop shadow's alpha values, row by row, as runs of non-zero pixels.
+/// Offsets are relative to the box's top-left corner.
+struct ShadowMask {
+    key: (usize, usize, usize, usize, u8),
+    ox: isize,
+    oy: isize,
+    rows: Vec<Vec<(u32, Vec<u8>)>>,
+}
+
+impl ShadowMask {
+    fn build(w: usize, h: usize, r: usize, spread: usize, strength: u8) -> ShadowMask {
+        let (x, y) = (0isize, 0isize);
+        let (ox, oy) = (-(spread.max(1) as isize), spread as isize / 3 - spread.max(1) as isize);
+        let rows_n = (h + 2 * spread.max(1)) as usize;
+        let mut rows: Vec<Vec<(u32, Vec<u8>)>> = (0..rows_n).map(|_| Vec::new()).collect();
+        let box_y = y; // the box itself (drawn later) covers these rows
+        let y = y + spread as isize / 3;
+        let (wi, hi, r, sp) = (w as isize, h as isize, r as isize, spread.max(1) as isize);
+        // centre and half size (in 1/2 px so odd sizes stay exact)
+        let (cx2, cy2) = (2 * x + wi, 2 * y + hi);
+        let (hw2, hh2) = (wi - 2 * r, hi - 2 * r);
+        let y0 = y - sp;
+        let y1 = y + hi + sp;
+        for py in y0..y1 {
+            let inner_row = py >= y + r && py < box_y + hi - r;
+            let mut px = x - sp;
+            let x1 = x + wi + sp;
+            let ri = (py - oy) as usize;
+            let spans = &mut rows[ri];
+            let mut last = isize::MIN;
+            while px < x1 {
+                // skip the inside of the box quickly
+                if inner_row && px == x {
+                    px = x + wi;
+                    continue;
+                }
+                let qx = ((2 * px + 1 - cx2).abs() - hw2).max(0);
+                let qy = ((2 * py + 1 - cy2).abs() - hh2).max(0);
+                // distance outside the rounded box, in 1/16 px
+                let d16 = dist16_half(qx * qx + qy * qy) - r * 16;
+                if d16 < sp * 16 {
+                    // inside the shifted box (below the window): full strength
+                    let t = (sp * 16 - d16).min(sp * 16);
+                    let a = (strength as isize * t * t / (sp * sp * 256)) as u8;
+                    if a > 0 {
+                        let rel = px - ox;
+                        if rel == last + 1 && !spans.is_empty() {
+                            spans.last_mut().unwrap().1.push(a);
+                        } else {
+                            spans.push((rel as u32, alloc::vec![a]));
+                        }
+                        last = rel;
+                    }
+                }
+                px += 1;
+            }
+        }
+        ShadowMask { key: (w, h, r as usize, spread, strength), ox, oy, rows }
+    }
+}
+
+static SHADOWS: spin::Mutex<Vec<ShadowMask>> = spin::Mutex::new(Vec::new());

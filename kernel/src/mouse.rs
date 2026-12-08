@@ -13,12 +13,28 @@ pub static DIRTY: AtomicBool = AtomicBool::new(false);
 /// Latched left-button press: set when the button goes down, cleared by
 /// `take_press`. A quick click can begin and end between two desktop frames.
 static PRESSED: AtomicBool = AtomicBool::new(false);
+static RIGHT_PRESSED: AtomicBool = AtomicBool::new(false);
+/// Wheel movement since the desktop last looked (positive = scroll down).
+pub static WHEEL: AtomicI32 = AtomicI32::new(0);
 
 fn set_buttons(b: u8) {
     let old = BUTTONS.swap(b, Ordering::Relaxed);
     if b & 1 != 0 && old & 1 == 0 {
         PRESSED.store(true, Ordering::Relaxed);
     }
+    if b & 2 != 0 && old & 2 == 0 {
+        RIGHT_PRESSED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// True once for every right-button press since the last call.
+pub fn take_right_press() -> bool {
+    RIGHT_PRESSED.swap(false, Ordering::Relaxed)
+}
+
+/// Wheel steps since the last call (positive = towards the user = scroll down).
+pub fn take_wheel() -> i32 {
+    WHEEL.swap(0, Ordering::Relaxed)
 }
 
 /// True once for every left-button press since the last call.
@@ -189,7 +205,13 @@ fn vmmouse_poll() {
         if queued < 4 {
             return;
         }
-        let (flags, x, y, _z) = backdoor(CMD_ABS_DATA, 4);
+        let (flags, x, y, z) = backdoor(CMD_ABS_DATA, 4);
+        // the wheel arrives as a signed byte (or a sign-extended word)
+        let dz = z as i32;
+        let dz = if (128..256).contains(&dz) { dz - 256 } else { dz };
+        if dz != 0 && dz.abs() < 16 {
+            WHEEL.fetch_add(dz, Ordering::Relaxed);
+        }
         let w = LIMIT_W.load(Ordering::Relaxed);
         let h = LIMIT_H.load(Ordering::Relaxed);
         let x = ((x as i32 & ABS_MAX) * (w - 1) / ABS_MAX).clamp(0, w - 1);

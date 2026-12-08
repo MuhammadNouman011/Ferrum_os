@@ -320,7 +320,7 @@ impl Browser {
         self.total_h.saturating_sub(self.content_h)
     }
 
-    fn scroll_by(&mut self, d: isize) {
+    pub fn scroll_by(&mut self, d: isize) {
         self.scroll = (self.scroll as isize + d).clamp(0, self.max_scroll() as isize) as usize;
     }
 
@@ -472,9 +472,7 @@ impl Browser {
         // ---- the page (light, like the real web) ----
         let page_bg = Color::hex(0xfbfbfd);
         c.fill_rect(0, TOOLBAR_H as isize, w, self.content_h, page_bg);
-        let mx = crate::mouse::X.load(Ordering::Relaxed) as isize;
-        let my = crate::mouse::Y.load(Ordering::Relaxed) as isize;
-        let _ = (mx, my);
+        let mut hot_link: Option<u32> = None;
         let top = TOOLBAR_H as isize + PAGE_PAD as isize - self.scroll as isize;
         let clip_top = TOOLBAR_H as isize;
         let clip_bot = (TOOLBAR_H + self.content_h) as isize;
@@ -504,18 +502,28 @@ impl Browser {
                     Color::hex(0x1f2330)
                 };
                 let tw = sp.text.len() * font.width();
+                if sp.style.link.is_some() && ui::hovered(x, ty - 2, tw, font.height() + 4) {
+                    hot_link = sp.style.link;
+                }
+                let lit = sp.style.link.is_some() && sp.style.link == self.hover_link;
+                if lit {
+                    c.fill_rect(x - 2, ty - 1, tw + 4, font.height() + 3, Color::hex(0xe3ecff));
+                }
+                let col = if lit { Color::hex(0x0b3aa8) } else { col };
                 if sp.style.mono {
                     c.fill_rect(x - 2, ty - 1, tw + 4, font.height() + 2, Color::hex(0xeef0f4));
                 }
                 c.text(x, ty, &sp.text, font, sp.style.bold, col);
                 if sp.style.link.is_some() {
-                    c.fill_rect(x, ty + font.height() as isize, tw, 1, Color::hex(0x93b4f5));
+                    let ul = if lit { Color::hex(0x1a56db) } else { Color::hex(0x93b4f5) };
+                    c.fill_rect(x, ty + font.height() as isize, tw, if lit { 2 } else { 1 }, ul);
                 }
             }
             if line.spans.first().map(|s| s.style.quote).unwrap_or(false) {
                 c.fill_rect(PAGE_PAD as isize + 4, ly, 3, line.height, Color::hex(0xc7cdda));
             }
         }
+        self.hover_link = hot_link;
         // scroll bar
         if self.total_h > self.content_h && self.content_h > 0 {
             let track_h = self.content_h;
@@ -535,7 +543,9 @@ impl Browser {
                 ">" => can_fwd,
                 _ => true,
             };
-            c.disc(bx + 15, 26, 15, if enabled { Color::hex(0x2a2f3c) } else { Color::hex(0x20242e) }, 255);
+            let hot = enabled && ui::hovered(bx, 11, 30, 30);
+            let bg = if hot { Color::hex(0x3b4252) } else if enabled { Color::hex(0x2a2f3c) } else { Color::hex(0x20242e) };
+            c.disc(bx + 15, 26, 15, bg, 255);
             let col = if enabled { TEXT } else { Color::hex(0x555b6a) };
             draw_glyph(c, bx + 15, 26, label, col);
         }
@@ -569,7 +579,13 @@ impl Browser {
         c.fill_rect(0, sy, w, 1, ui::LINE);
         let title = self.current.as_ref().map(|l| l.title.clone()).unwrap_or_default();
         let max = (w / cw()).saturating_sub(4);
-        let mut line = if title.is_empty() { self.status.clone() } else { alloc::format!("{title}  |  {}", self.status) };
+        // like other browsers, show where a link goes while the mouse is on it
+        let target = self.hover_link.and_then(|i| self.current.as_ref().and_then(|l| l.page.links.get(i as usize)).cloned());
+        let mut line = match target {
+            Some(t) => alloc::format!("Link: {t}"),
+            None if title.is_empty() => self.status.clone(),
+            None => alloc::format!("{title}  |  {}", self.status),
+        };
         if line.len() > max {
             line.truncate(max.saturating_sub(3));
             line.push_str("...");
@@ -737,6 +753,14 @@ impl Assistant {
         }
     }
 
+    pub fn on_wheel(&mut self, steps: i32) {
+        if steps < 0 {
+            self.scroll_back += steps.unsigned_abs() as usize;
+        } else {
+            self.scroll_back = self.scroll_back.saturating_sub(steps as usize);
+        }
+    }
+
     pub fn on_key(&mut self, key: Key) {
         match key {
             Key::Up => self.scroll_back += 1,
@@ -802,7 +826,9 @@ impl Assistant {
 
         // messages, newest at the bottom
         let area_top = 64isize;
-        let area_bot = h as isize - 64;
+        // the suggestion chips (first visit only) sit above the input; messages stop above them
+        let chips = if self.msgs.len() <= 1 { self.chip_rects(w, h) } else { Vec::new() };
+        let area_bot = chips.iter().map(|c| c.1 - 6).min().unwrap_or(h as isize - 64);
         let max_chars = ((w * 72 / 100) / cw()).max(20);
         let mut y = area_bot - 8;
         let mut skipped = 0;
@@ -827,10 +853,11 @@ impl Assistant {
         }
         // cover anything that ran above the message area
         c.fill_rect(0, 56, w, 8, BG);
-        if self.msgs.len() <= 1 {
-            for (cx, cy, cwid, s) in self.chip_rects(w, h) {
-                c.rrect(cx, cy, cwid, 28, 14, Color::hex(0x262b38), 255);
-                c.rrect_outline(cx, cy, cwid, 28, 14, ui::accent(), 120);
+        for (cx, cy, cwid, s) in chips {
+            {
+                let hot = ui::hovered(cx, cy, cwid, 28);
+                c.rrect(cx, cy, cwid, 28, 14, if hot { Color::hex(0x3a3150) } else { Color::hex(0x262b38) }, 255);
+                c.rrect_outline(cx, cy, cwid, 28, 14, ui::accent(), if hot { 255 } else { 120 });
                 c.text(cx + 12, cy + 6, s, SMALL, false, TEXT);
             }
         }
