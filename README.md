@@ -1,0 +1,261 @@
+<div align="center">
+
+# Ferrum OS
+
+**A real x86_64 operating system, written from scratch in Rust.**
+
+It boots on bare metal: no Linux, no Windows underneath. It has its own scheduler, memory manager, drivers,
+a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a built-in AI assistant.
+
+![Rust](https://img.shields.io/badge/Rust-nightly-orange?logo=rust)
+![Platform](https://img.shields.io/badge/platform-x86__64-blue)
+![no_std](https://img.shields.io/badge/no__std-bare%20metal-lightgrey)
+![Boot](https://img.shields.io/badge/boot-BIOS%20%7C%20UEFI-green)
+
+![Ferrum OS desktop](docs/screenshots/desktop.png)
+
+</div>
+
+---
+
+## Highlights
+
+- **Boots in about one second** on BIOS or UEFI, with a timed boot log and a boot chime
+- **Preemptive multitasking** with live-switchable Round Robin and Priority (with aging) schedulers
+- **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
+- **Kernel shields:** a program that attacks kernel memory, runs a privileged instruction or fork-bombs the system is killed, and the kernel keeps running
+- **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
+- **Ferrum Browser:** its own HTML engine (tokenizer, entities, word-wrap layout) with links, history and search
+- **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
+- **Ferrum AI:** an offline assistant that answers OS questions, reads live kernel data, runs commands in plain English and looks things up on Wikipedia
+- **A desktop:** compositing window manager, dock, launcher with search, notifications, three themes and 15 apps
+- **X-Ray mode:** watch the scheduler, physical memory and interrupts live
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
+| **Ferrum Browser** browsing the real web | **Ferrum AI** diagnosing the system |
+| ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
+| **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
+| ![Terminal](docs/screenshots/terminal.png) | ![Network](docs/screenshots/network.png) |
+| **Shell** with 70+ commands | **Network** app: driver, traffic, PCI devices |
+
+## Quick start (Windows)
+
+You only need [QEMU](https://qemu.weilnetz.de/w64/). The disk images are built ahead of time.
+
+```bat
+Ferrum.bat            :: boot full screen
+Ferrum.bat window     :: boot in a resizable window
+Ferrum.bat uefi       :: boot with UEFI firmware
+```
+
+Press any key at the lock screen, and you're on the desktop.
+
+| Shortcut | Action |
+|---|---|
+| `F1` | Terminal |
+| `F2` | X-Ray mode |
+| `F3` | Ferrum Browser |
+| `F4` | Ferrum AI |
+| `F11` | Maximise the focused window |
+| `F12` | Lock the screen |
+| `Ctrl+Alt+F` | Leave QEMU full screen |
+
+`Ferrum.bat` also starts `gateway.ps1`, a tiny helper that lets the browser open HTTPS sites (see [Networking](#networking)).
+
+## Building from source
+
+Ferrum needs Rust **nightly** with the `rust-src` and `llvm-tools-preview` components. `rust-toolchain.toml` pins
+these, so `rustup` installs them on the first build.
+
+```sh
+cargo run              # build the BIOS + UEFI images and boot in QEMU
+cargo run -- --uefi    # boot with UEFI
+cargo run -- --build   # only build the images into target/images/
+```
+
+On Windows with Smart App Control turned on, Cargo build scripts are blocked. In that case, build inside WSL:
+`run.ps1` builds in WSL (Ubuntu) and boots in Windows QEMU, and `Ferrum.bat build` calls it for you.
+
+To boot real hardware, write `target/images/ferrum-uefi.img` to a USB stick. See [docs/USB_BOOT.md](docs/USB_BOOT.md).
+
+## What's inside
+
+```mermaid
+flowchart TB
+    subgraph User["Ring 3 - user programs"]
+        P[hello, counter, spin, crash, hack, bomb]
+    end
+    subgraph Kernel["Ring 0 - Ferrum kernel"]
+        SYS[System calls<br/>int 0x80]
+        SCHED[Scheduler<br/>RR / Priority + aging]
+        MEM[Memory<br/>4-level paging, frame bitmap, heap]
+        SEC[Security<br/>shields, firewall, IDS, crypto]
+        NET[Network<br/>RTL8139 driver + smoltcp]
+        FS[FerrumFS]
+        DESK[Desktop + apps<br/>browser, AI, security, ...]
+    end
+    subgraph HW["Hardware (QEMU or real PC)"]
+        CPU[CPU, timer, PIC]
+        KB[PS/2 keyboard + mouse]
+        NIC[Network card]
+        FB[Framebuffer]
+    end
+    P --> SYS --> SCHED
+    SCHED --> MEM
+    DESK --> NET --> NIC
+    NET --> SEC
+    CPU --> SCHED
+    KB --> DESK
+    DESK --> FB
+```
+
+### Kernel
+
+| Area | What Ferrum does |
+|---|---|
+| Boot | `bootloader` 0.11 enters 64-bit long mode; the kernel measures its own boot time with the TSC, calibrated against the PIT |
+| CPU | GDT and TSS (with a separate double-fault stack), IDT with exception handlers, remapped 8259 PIC, a 1000 Hz timer |
+| Memory | Bitmap physical frame allocator, 4-level page tables, NX protection, a kernel heap sized from RAM, contiguous DMA buffers |
+| Processes | Preemptive context switching from the timer interrupt, process table, sleeping, blocking, priorities, CPU accounting |
+| Scheduling | Round Robin (20 ms slice) and Priority with aging, switchable while running |
+| User mode | Ring 3 programs with their own pages; system calls for exit, write, sleep, yield, getpid, spawn and uptime |
+| Synchronisation | Kernel semaphores and locks that really block processes, plus a wait-for-graph deadlock detector with recovery |
+| Files | FerrumFS: an in-memory file system |
+
+### Networking
+
+```
+Ferrum Browser / wget / ping
+        |
+   HTTP client, URL parser, DNS          (net.rs)
+        |
+   smoltcp: Ethernet, ARP, IPv4, ICMP, UDP, TCP
+        |
+   firewall check on every packet         (security.rs)
+        |
+   RTL8139 driver: RX ring + 4 TX buffers via DMA
+        |
+   PCI bus scan (ports 0xCF8 / 0xCFC)
+```
+
+QEMU's user-mode network gives Ferrum a NAT router at `10.0.2.2` and DNS at `10.0.2.3`. Ferrum takes `10.0.2.15`.
+
+Plain `http://` sites are fetched entirely by Ferrum's own stack. Most sites now require HTTPS, and implementing
+TLS inside the kernel is out of scope, so `https://` requests go through one of two free helpers:
+
+1. **`gateway.ps1`** on the host (started by `Ferrum.bat`). It needs no install and no admin rights, and listens only on localhost.
+2. **[FrogFind](http://frogfind.com)**, a public proxy for simple browsers, used when the gateway isn't running.
+
+### Security
+
+| Feature | How |
+|---|---|
+| Memory isolation | User programs run in ring 3; kernel pages are supervisor-only; data pages are non-executable |
+| Shields | Faults from ring 3 kill only the offending process. Fork bombs are stopped at 12 processes per family |
+| Firewall | Rules block IP addresses or ports. Every incoming and outgoing frame is inspected |
+| Intrusion detection | Flags processes that use more than 70% CPU for 5 seconds, and spawn storms |
+| Lock screen | Password stored as a salted HMAC-SHA256 hash with 2000 rounds; three failures raise an alert |
+| Crypto | SHA-256, HMAC-SHA256 and ChaCha20, all from scratch. File encryption uses an encrypt-then-MAC format |
+| Audit | Every security event is logged with a timestamp, and a security score summarises the system |
+
+### Ferrum AI
+
+A rule-based expert system that runs inside the kernel with no cloud service:
+
+1. **Intents:** "open the browser", "run the banker's algorithm", "search rust programming"
+2. **Live diagnosis:** reads the scheduler, memory, firewall and IDS to answer "is my system slow?" or "am I secure?"
+3. **Knowledge base:** about 50 operating system, security and networking topics, ranked by keyword relevance
+4. **The web:** when it doesn't know something, it asks Wikipedia's free summary API
+5. **Calculator:** `what is 2^10 + (3*7)`
+
+### OS algorithms
+
+Built-in simulators with colour Gantt charts and comparisons:
+
+| Command | Algorithms |
+|---|---|
+| `schedsim` | FCFS, SJF, SRTF, Round Robin, Priority |
+| `banker` | Banker's algorithm: safe sequence and request checks |
+| `disksim` | FCFS, SSTF, SCAN, C-SCAN, LOOK |
+| `memalloc` | First fit, best fit, worst fit |
+| `pagesim` | FIFO, LRU, Optimal, Belady's anomaly |
+| `pc`, `philo`, `rw` | Producer-consumer, dining philosophers, readers-writers (real kernel processes and semaphores) |
+| `deadlock` | A real deadlock, detected and broken by the kernel |
+
+## Shell commands
+
+<details>
+<summary>Show all commands</summary>
+
+| Group | Commands |
+|---|---|
+| Processes | `ps` `run <prog> [&]` `progs` `kill <pid>` `sched [rr\|prio]` `nice <pid> <1-10>` |
+| Shields | `crash` `hack` `bomb` |
+| System | `mem` `uptime` `fetch` `xray` `lspci` |
+| OS algorithms | `schedsim` `banker` `disksim` `memalloc` `pagesim` `pc` `philo` `rw` `deadlock` `sem` |
+| Network | `ifconfig` `ping` `nslookup` `wget` `browse` `portscan` |
+| Security | `firewall` `audit` `seclog` `passwd` `pwcheck` `sha256` `hash` `encrypt` `decrypt` `lock` |
+| AI | `ai <question>` |
+| Files | `ls` `cat` `write` `append` `touch` `rm` |
+| Desktop | `open <app>` `theme <ember\|ocean\|aurora>` |
+| Other | `demo` `help` `clear` `echo` `reboot` `shutdown` `panic --yes` |
+
+`Tab` completes command names and the arrow keys recall history.
+
+</details>
+
+## Project layout
+
+```
+kernel/src/
+  main.rs          boot sequence
+  gdt.rs           GDT + TSS
+  interrupts.rs    IDT, exceptions, PIC, timer
+  memory.rs        paging, frame allocator, DMA memory
+  allocator.rs     kernel heap
+  task.rs          processes, scheduler, context switch
+  syscall.rs       system calls
+  userprog.rs      ring 3 programs
+  semaphore.rs     semaphores, locks, deadlock detector
+  net.rs           PCI, RTL8139 driver, TCP/IP glue, DNS, HTTP
+  security.rs      SHA-256, ChaCha20, firewall, IDS, audit log
+  ai.rs            Ferrum AI
+  html.rs          HTML parser and layout engine
+  desktop.rs       window manager
+  apps*.rs         desktop apps
+  shell.rs         command shell
+  labsim.rs        OS algorithm simulators
+src/main.rs        host-side launcher (builds images, starts QEMU)
+build.rs           creates the BIOS and UEFI disk images
+vendor/bootloader  bootloader 0.11, patched to build on low-memory machines
+gateway.ps1        HTTPS helper for the browser
+Ferrum.bat         Windows launcher
+```
+
+## Limitations
+
+- Single CPU core (no SMP)
+- FerrumFS lives in RAM, so files are lost on reboot
+- User programs share one address space; the kernel is still protected from them
+- No TLS inside the kernel; HTTPS goes through the gateway helper or a proxy
+- The browser shows text, links and structure, but no images, CSS or JavaScript
+
+## Roadmap
+
+- A page table per process
+- An ELF loader for user programs
+- An AHCI disk driver with a FAT32 file system
+- SMP (multiple cores)
+- A USB keyboard and mouse driver
+
+## Built with
+
+- [Rust](https://www.rust-lang.org/) (`no_std`, nightly)
+- [bootloader](https://github.com/rust-osdev/bootloader) and [x86_64](https://github.com/rust-osdev/x86_64) from the rust-osdev project
+- [smoltcp](https://github.com/smoltcp-rs/smoltcp) for TCP/IP
+- [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for fonts
+- [QEMU](https://www.qemu.org/) for emulation
