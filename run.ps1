@@ -1,0 +1,35 @@
+# Ferrum OS: build inside WSL (Ubuntu) and boot in Windows QEMU.
+#
+#   .\run.ps1          boot in BIOS mode
+#   .\run.ps1 -Uefi    boot in UEFI mode
+#   .\run.ps1 -Build   only build the disk images
+#
+# Building happens in WSL because Windows Smart App Control blocks the
+# helper programs that the Rust compiler creates during a build.
+
+param([switch]$Uefi, [switch]$Build)
+
+$ErrorActionPreference = "Stop"
+$proj = $PSScriptRoot
+$wslProj = (wsl.exe -d Ubuntu -u root -- wslpath -a "$proj").Trim()
+
+Write-Host "==> Building Ferrum OS in WSL..." -ForegroundColor DarkYellow
+wsl.exe -d Ubuntu -u root -- bash -lc "source ~/.cargo/env && cd '$wslProj' && CARGO_TARGET_DIR=/root/ferrum-target cargo run --quiet -- --build"
+if ($LASTEXITCODE -ne 0) { Write-Host "Build failed." -ForegroundColor Red; exit 1 }
+if ($Build) { exit 0 }
+
+$qemuDir = if ($env:QEMU_DIR) { $env:QEMU_DIR } else { "C:\Program Files\qemu" }
+$qemu = Join-Path $qemuDir "qemu-system-x86_64.exe"
+$images = Join-Path $proj "target\images"
+
+$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-nic", "user,model=rtl8139", "-serial", "stdio", "-no-reboot", "-name", "Ferrum OS")
+if ($Uefi) {
+    $code = Join-Path $qemuDir "share\edk2-x86_64-code.fd"
+    $qemuArgs += @("-drive", "if=pflash,format=raw,readonly=on,file=$code")
+    $qemuArgs += @("-drive", "format=raw,file=$(Join-Path $images 'ferrum-uefi.img')")
+} else {
+    $qemuArgs += @("-drive", "format=raw,file=$(Join-Path $images 'ferrum-bios.img')")
+}
+
+Write-Host "==> Booting Ferrum OS in QEMU..." -ForegroundColor DarkYellow
+& $qemu @qemuArgs
