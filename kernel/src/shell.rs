@@ -268,7 +268,7 @@ fn help() {
     item("ai <question>", "ask Ferrum AI, e.g. ai check my system (app: F4)");
     section("Desktop");
     item("open <app>", "browser ai security network files monitor notes calc paint game settings");
-    item("theme <n>", "wallpaper theme: ember, ocean or aurora");
+    item("theme <n>", "wallpaper theme: dunes, lake, northern, lavender, silk, ...");
     section("Files (FerrumFS, in RAM)");
     item("ls / cat <f> / rm <f>", "list, show, delete files");
     item("write <f> <text>", "create or overwrite a file (append: add to it)");
@@ -562,18 +562,19 @@ fn write(args: &[&str], append: bool) {
 fn open_app(args: &[&str]) {
     match args.first().and_then(|n| crate::desktop::AppKind::from_name(n)) {
         Some(kind) => crate::desktop::request_open(kind),
-        None => tprintln!("usage: open <terminal|files|monitor|notes|calc|paint|game|settings|about>"),
+        None => tprintln!("usage: open <terminal|files|monitor|notes|calc|paint|games|clock|weather|settings|about>"),
     }
 }
 
 fn theme(args: &[&str]) {
-    let names = ["ember", "ocean", "aurora"];
-    match args.first().and_then(|n| names.iter().position(|t| t == n)) {
+    let themes = &crate::ui::THEMES;
+    let known = |n: &&str| themes.iter().position(|t| t.name.to_ascii_lowercase().split(' ').any(|w| w == *n));
+    match args.first().and_then(known) {
         Some(i) => {
             crate::ui::set_theme(i);
-            tcolor!(palette::OK, "theme set to {}\n", names[i]);
+            tcolor!(palette::OK, "theme set to {}\n", themes[i].name);
         }
-        None => tprintln!("usage: theme <ember|ocean|aurora>"),
+        None => tprintln!("usage: theme <dunes|lake|northern|lavender|silk|ember|ocean|aurora>"),
     }
 }
 

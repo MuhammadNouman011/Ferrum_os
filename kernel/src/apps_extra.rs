@@ -5,10 +5,12 @@
 use crate::apps::content_size;
 use crate::canvas::Canvas;
 use crate::desktop::{self, AppKind};
+use crate::font::{self, Weight};
 use crate::gfx::{Color, FontSize};
 use crate::keyboard::Key;
 use crate::{allocator, fs, memory, mouse, task, time, ui};
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 const SMALL: FontSize = FontSize::Small;
@@ -453,6 +455,8 @@ impl Paint {
 // ---- Settings ---------------------------------------------------------------------------
 
 pub struct Settings {
+    /// thumbnails of the backgrounds, painted on first use
+    previews: Vec<Canvas>,
     note: String,
 }
 
@@ -461,15 +465,15 @@ const POLICIES: [(task::Policy, &str); 2] =
 
 impl Settings {
     pub fn new() -> Self {
-        Settings { note: String::new() }
+        Settings { previews: Vec::new(), note: String::new() }
     }
 
     fn swatch_rect(i: usize) -> (isize, isize, usize, usize) {
-        (24 + i as isize * 172, 56, 160, 96)
+        (28 + (i % 4) as isize * 190, 64 + (i / 4) as isize * 138, 174, 124)
     }
 
     fn sched_rect(i: usize) -> (isize, isize, usize, usize) {
-        (24 + i as isize * 172, 206, 160, 40)
+        (28 + i as isize * 190, 384, 174, 40)
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
@@ -477,7 +481,7 @@ impl Settings {
             let (sx, sy, sw, sh) = Self::swatch_rect(i);
             if ui::inside(x, y, sx, sy, sw, sh) {
                 ui::set_theme(i);
-                self.note = alloc::format!("Theme changed to {}", ui::THEMES[i].name);
+                self.note = alloc::format!("Background changed to {}", ui::THEMES[i].name);
                 return;
             }
         }
@@ -493,22 +497,34 @@ impl Settings {
 
     pub fn render(&mut self, c: &mut Canvas) {
         c.fill(BG);
-        c.text(24, 22, "APPEARANCE", SMALL, true, MUTED);
+        font::draw(c, 28, 22, "Background", 19, Weight::Semibold, ui::WHITE);
+        if self.previews.is_empty() {
+            self.previews = ui::THEMES
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let (_, _, w, h) = Self::swatch_rect(i);
+                    let mut p = Canvas::new(w, h - 26, t.top);
+                    ui::wallpaper(&mut p, t);
+                    p
+                })
+                .collect();
+        }
         for (i, t) in ui::THEMES.iter().enumerate() {
             let (x, y, w, h) = Self::swatch_rect(i);
-            let mut prev = Canvas::new(w, h - 26, t.top);
-            ui::wallpaper(&mut prev, t);
-            c.draw_canvas(&prev, x, y);
+            let hot = ui::hovered(x, y, w, h);
+            ui::blit_rounded(c, &self.previews[i], x, y, 8);
             if i == ui::theme_index() {
-                c.rrect_outline(x - 3, y - 3, w + 6, h - 20, 10, t.accent, 255);
-                c.rrect_outline(x - 2, y - 2, w + 4, h - 22, 9, t.accent, 255);
+                c.rrect_outline(x - 3, y - 3, w + 6, h - 20, 11, ui::accent(), 255);
+                c.rrect_outline(x - 2, y - 2, w + 4, h - 22, 10, ui::accent(), 255);
             } else {
-                c.rrect_outline(x, y, w, h - 26, 8, ui::WHITE, 40);
+                c.rrect_outline(x, y, w, h - 26, 8, ui::WHITE, if hot { 160 } else { 40 });
             }
-            ui::centered(c, x, w, y + h as isize - 20, t.name, SMALL, i == ui::theme_index(), ui::WHITE);
+            let weight = if i == ui::theme_index() { Weight::Semibold } else { Weight::Regular };
+            font::centered(c, x, w, y + h as isize - 20, t.name, 13, weight, ui::WHITE);
         }
 
-        c.text(24, 176, "CPU SCHEDULER", SMALL, true, MUTED);
+        font::draw(c, 28, 346, "CPU scheduler", 19, Weight::Semibold, ui::WHITE);
         let cur = task::with(|s| s.policy);
         for (i, (p, label)) in POLICIES.iter().enumerate() {
             let (x, y, w, h) = Self::sched_rect(i);
@@ -516,7 +532,7 @@ impl Settings {
             ui::button(c, x, y, w, h, label, bg, fg);
         }
 
-        c.text(24, 270, "SYSTEM", SMALL, true, MUTED);
+        font::draw(c, 28, 448, "System", 19, Weight::Semibold, ui::WHITE);
         let st = memory::stats();
         let (hu, ht) = allocator::usage();
         let lines = [
@@ -526,7 +542,7 @@ impl Settings {
             alloc::format!("CPU    {} MHz (measured with the TSC)", time::tsc_hz() / 1_000_000),
         ];
         for (i, l) in lines.iter().enumerate() {
-            c.text(24, 294 + i as isize * 20, l, SMALL, false, Color::hex(0xd8dbe3));
+            c.text(28, 482 + i as isize * 21, l, SMALL, false, Color::hex(0xd8dbe3));
         }
         if !self.note.is_empty() {
             c.rrect(24, c.h as isize - 40, c.w - 48, 28, 8, ui::accent(), 40);

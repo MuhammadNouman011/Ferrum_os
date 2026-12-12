@@ -22,7 +22,7 @@ $qemuDir = if ($env:QEMU_DIR) { $env:QEMU_DIR } else { "C:\Program Files\qemu" }
 $qemu = Join-Path $qemuDir "qemu-system-x86_64.exe"
 $images = Join-Path $proj "target\images"
 
-$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-nic", "user,model=rtl8139", "-serial", "stdio", "-no-reboot", "-name", "Ferrum OS")
+$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-rtc", "base=localtime", "-nic", "user,model=rtl8139", "-serial", "stdio", "-no-reboot", "-name", "Ferrum OS")
 if ($Uefi) {
     $code = Join-Path $qemuDir "share\edk2-x86_64-code.fd"
     $qemuArgs += @("-drive", "if=pflash,format=raw,readonly=on,file=$code")

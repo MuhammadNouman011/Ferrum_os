@@ -3,6 +3,8 @@
 use crate::canvas::Canvas;
 use crate::apps_extra::{Calculator, Files, Paint, Settings};
 use crate::apps_lab::{Lab, TaskManager};
+use crate::apps_daily::{Clock, Weather};
+use crate::apps_games::Games;
 use crate::apps_net::{Assistant, Browser, NetworkApp, SecurityCenter};
 use crate::desktop::{self, AppKind};
 use crate::gfx::{palette, Color, FontSize};
@@ -25,9 +27,10 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Notes => (540, 380),
         AppKind::Calculator => (300, 446),
         AppKind::Paint => (660, 430),
-        AppKind::Game => (820, 600),
-        AppKind::Breaker => (860, 620),
-        AppKind::Settings => (560, 420),
+        AppKind::Games => (980, 700),
+        AppKind::Clock => (760, 470),
+        AppKind::Weather => (820, 560),
+        AppKind::Settings => (800, 620),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
@@ -49,8 +52,9 @@ pub enum App {
     Notes(Notes),
     Calculator(Calculator),
     Paint(Paint),
-    Game(Game),
-    Breaker(crate::apps_breaker::Breaker),
+    Games(Games),
+    Clock(Clock),
+    Weather(Weather),
     Settings(Settings),
     About,
     TaskManager(TaskManager),
@@ -70,8 +74,9 @@ impl App {
             AppKind::Notes => App::Notes(Notes::new()),
             AppKind::Calculator => App::Calculator(Calculator::new()),
             AppKind::Paint => App::Paint(Paint::new()),
-            AppKind::Game => App::Game(Game::new()),
-            AppKind::Breaker => App::Breaker(crate::apps_breaker::Breaker::new()),
+            AppKind::Games => App::Games(Games::new()),
+            AppKind::Clock => App::Clock(Clock::new()),
+            AppKind::Weather => App::Weather(Weather::new()),
             AppKind::Settings => App::Settings(Settings::new()),
             AppKind::About => App::About,
             AppKind::TaskManager => App::TaskManager(TaskManager::new()),
@@ -85,7 +90,7 @@ impl App {
 
     /// Apps that lay themselves out from the window size can be maximised.
     pub fn resizable(&self) -> bool {
-        matches!(self, App::Browser(_) | App::Assistant(_) | App::Security(_) | App::Network(_))
+        matches!(self, App::Browser(_) | App::Assistant(_) | App::Security(_) | App::Network(_) | App::Games(_) | App::Weather(_))
     }
 
     /// True while the app is animating or waiting for a download, so the
@@ -95,7 +100,9 @@ impl App {
             App::Browser(b) => b.is_busy(),
             App::Assistant(a) => a.is_busy(),
             App::Network(_) => true,
-            App::Game(_) | App::Breaker(_) => true,
+            App::Games(g) => g.playing(),
+            App::Clock(k) => k.is_busy(),
+            App::Weather(w) => w.is_busy(),
             _ => false,
         }
     }
@@ -119,8 +126,9 @@ impl App {
             App::Notes(n) => n.render(c, focused),
             App::Calculator(k) => k.render(c),
             App::Paint(p) => p.render(c),
-            App::Game(g) => g.render(c),
-            App::Breaker(g) => g.render(c),
+            App::Games(g) => g.render(c),
+            App::Clock(k) => k.render(c),
+            App::Weather(w) => w.render(c),
             App::Settings(s) => s.render(c),
             App::About => about(c),
             App::TaskManager(t) => t.render(c),
@@ -135,8 +143,9 @@ impl App {
     pub fn on_key(&mut self, key: Key) {
         match self {
             App::Notes(n) => n.on_key(key),
-            App::Game(g) => g.on_key(key),
-            App::Breaker(g) => g.on_key(key),
+            App::Games(g) => g.on_key(key),
+            App::Clock(k) => k.on_key(key),
+            App::Weather(w) => w.on_key(key),
             App::Calculator(k) => k.on_key(key),
             App::Files(f) => f.on_key(key),
             App::Browser(b) => b.on_key(key),
@@ -158,8 +167,9 @@ impl App {
             App::Settings(s) => s.on_click(x, y),
             App::TaskManager(t) => t.on_click(x, y),
             App::Lab(l) => l.on_click(x, y),
-            App::Game(g) => g.on_click(),
-            App::Breaker(g) => g.on_click(),
+            App::Games(g) => g.on_click(x, y),
+            App::Clock(k) => k.on_click(x, y),
+            App::Weather(w) => w.on_click(x, y),
             _ => {}
         }
     }
@@ -440,7 +450,11 @@ const BUCKET_W: isize = 92;
 const GLOW_R: isize = 22;
 
 impl Game {
-    fn new() -> Self {
+    pub fn best(&self) -> u32 {
+        self.best
+    }
+
+    pub fn new() -> Self {
         Game {
             w: 0,
             h: 0,
@@ -486,7 +500,7 @@ impl Game {
         self.rng % n.max(1)
     }
 
-    fn on_key(&mut self, key: Key) {
+    pub fn on_key(&mut self, key: Key) {
         match key {
             Key::Left | Key::Char('a') => self.target = (self.target - 60).max(0),
             Key::Right | Key::Char('d') => self.target = (self.target + 60).min(self.w - BUCKET_W),
@@ -495,7 +509,7 @@ impl Game {
         }
     }
 
-    fn on_click(&mut self) {
+    pub fn on_click(&mut self) {
         if self.over || !self.started {
             self.restart();
         }
@@ -670,7 +684,7 @@ impl Game {
         self.scene = s;
     }
 
-    fn render(&mut self, c: &mut Canvas) {
+    pub fn render(&mut self, c: &mut Canvas) {
         if self.w != c.w as isize || self.h != c.h as isize {
             self.w = c.w as isize;
             self.h = c.h as isize;
@@ -825,7 +839,7 @@ impl Game {
 }
 
 /// Additive-looking radial glow: alpha falls off with the square of the distance.
-fn soft_glow(c: &mut Canvas, cx: isize, cy: isize, r: isize, col: Color, max_a: u32) {
+pub fn soft_glow(c: &mut Canvas, cx: isize, cy: isize, r: isize, col: Color, max_a: u32) {
     let r = r.max(1);
     let v = crate::canvas::pack(col);
     let (w, h) = (c.w as isize, c.h as isize);

@@ -100,6 +100,10 @@ pub struct Breaker {
 const HEAT: [u32; ROWS] = [0xfff1c2, 0xffd27a, 0xffb347, 0xff8a3d, 0xf2652a, 0xd9481f, 0xb8351a];
 
 impl Breaker {
+    pub fn best(&self) -> u32 {
+        self.best
+    }
+
     pub fn new() -> Self {
         Breaker {
             w: 0,
@@ -320,7 +324,7 @@ impl Breaker {
                     if !self.bricks[i].alive {
                         continue;
                     }
-                    let (rx, ry, rw, rh) = brick_rect_fast(self.w, &self.bricks, i, self.level);
+                    let (rx, ry, rw, rh) = brick_rect(self.w, &self.bricks[i]);
                     if x + BALL_R > rx && x - BALL_R < rx + rw && y + BALL_R > ry && y - BALL_R < ry + rh {
                         // reflect on the axis with the smaller overlap
                         let ox = (x + BALL_R - rx).min(rx + rw - (x - BALL_R));
@@ -342,7 +346,7 @@ impl Breaker {
             }
         }
         for i in hits {
-            let (rx, ry, rw, rh) = brick_rect_fast(self.w, &self.bricks, i, self.level);
+            let (rx, ry, rw, rh) = brick_rect(self.w, &self.bricks[i]);
             let (cx, cy) = (rx + rw / 2, ry + rh / 2);
             let b = &mut self.bricks[i];
             b.hp = b.hp.saturating_sub(1);
@@ -459,7 +463,7 @@ impl Breaker {
             if !b.alive {
                 continue;
             }
-            let (x, y, bw, bh) = brick_rect_fast(self.w, &self.bricks, i, self.level);
+            let (x, y, bw, bh) = brick_rect(self.w, &self.bricks[i]);
             let x = x + sh;
             let col = if b.hp >= 2 { Color::hex(0x8d96a3) } else { Color::hex(HEAT[b.row as usize % ROWS]) };
             soft(c, x + bw / 2, y + bh / 2, bw / 2 + 6, col, 40);
@@ -497,7 +501,7 @@ impl Breaker {
         c.rrect(px + 3, py + 2, (self.paddle_w - 6) as usize, 4, 2, Color::hex(0xffb347), 255);
 
         // balls: white-hot with a glow
-        for b in &self.balls {
+        for b in self.balls.iter().filter(|_| self.started) {
             let (x, y) = (b.x / 256 + sh, b.y / 256);
             soft(c, x, y, 26, Color::hex(0xff9a3c), 150);
             c.disc(x, y, BALL_R, Color::hex(0xffd27a), 255);
@@ -566,9 +570,9 @@ impl Breaker {
     }
 }
 
-/// Where brick `i` sits on the screen: (x, y, w, h).
-fn brick_rect_fast(w: isize, bricks: &[Brick], i: usize, _level: u32) -> (isize, isize, isize, isize) {
-    let (row, col) = (bricks[i].row as isize, bricks[i].col as isize);
+/// Where a brick sits on the screen: (x, y, w, h).
+fn brick_rect(w: isize, b: &Brick) -> (isize, isize, isize, isize) {
+    let (row, col) = (b.row as isize, b.col as isize);
     let gap = 6isize;
     let bw = (w - 40 - gap * (COLS as isize - 1)) / COLS as isize;
     let bh = 24isize;

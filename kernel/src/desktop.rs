@@ -27,8 +27,19 @@ const ICON: usize = 40;
 const WIN_R: usize = 8;
 /// the "Search" box next to the start button
 const SEARCH_W: usize = 230;
+/// the corner of the taskbar with the time and date
+const CLOCK_W: isize = 96;
 /// shortcuts on the desktop (double-click to open), like Windows
-const DESK: [AppKind; 7] = [AppKind::Files, AppKind::Browser, AppKind::Assistant, AppKind::Terminal, AppKind::Game, AppKind::Breaker, AppKind::Settings];
+const DESK: [AppKind; 8] = [
+    AppKind::Files,
+    AppKind::Browser,
+    AppKind::Assistant,
+    AppKind::Games,
+    AppKind::Weather,
+    AppKind::Clock,
+    AppKind::Terminal,
+    AppKind::Settings,
+];
 const DESK_W: usize = 92;
 const DESK_H: usize = 96;
 
@@ -76,8 +87,9 @@ pub enum AppKind {
     Notes,
     Calculator,
     Paint,
-    Game,
-    Breaker,
+    Games,
+    Clock,
+    Weather,
     Settings,
     About,
     TaskManager,
@@ -89,21 +101,22 @@ pub enum AppKind {
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 16] = [
-        AppKind::Terminal,
+    pub const ALL: [AppKind; 17] = [
+        AppKind::Files,
         AppKind::Browser,
         AppKind::Assistant,
-        AppKind::Files,
+        AppKind::Games,
+        AppKind::Weather,
+        AppKind::Clock,
+        AppKind::Notes,
+        AppKind::Calculator,
+        AppKind::Paint,
+        AppKind::Terminal,
         AppKind::Monitor,
         AppKind::TaskManager,
         AppKind::Lab,
         AppKind::Security,
         AppKind::Network,
-        AppKind::Notes,
-        AppKind::Calculator,
-        AppKind::Paint,
-        AppKind::Game,
-        AppKind::Breaker,
         AppKind::Settings,
         AppKind::About,
     ];
@@ -116,8 +129,9 @@ impl AppKind {
             AppKind::Notes => "Notes",
             AppKind::Calculator => "Calculator",
             AppKind::Paint => "Paint",
-            AppKind::Game => "Ember Catch",
-            AppKind::Breaker => "Forge Breaker",
+            AppKind::Games => "Games",
+            AppKind::Clock => "Clock",
+            AppKind::Weather => "Weather",
             AppKind::Settings => "Settings",
             AppKind::About => "About Ferrum",
             AppKind::TaskManager => "Task Manager",
@@ -138,8 +152,9 @@ impl AppKind {
             "notes" => AppKind::Notes,
             "calc" | "calculator" => AppKind::Calculator,
             "paint" => AppKind::Paint,
-            "game" => AppKind::Game,
-            "breaker" | "bricks" => AppKind::Breaker,
+            "game" | "games" => AppKind::Games,
+            "clock" | "calendar" | "timer" => AppKind::Clock,
+            "weather" => AppKind::Weather,
             "settings" => AppKind::Settings,
             "about" => AppKind::About,
             "tasks" | "taskmgr" => AppKind::TaskManager,
@@ -160,8 +175,9 @@ impl AppKind {
             AppKind::Notes => Icon::Notes,
             AppKind::Calculator => Icon::Calculator,
             AppKind::Paint => Icon::Paint,
-            AppKind::Game => Icon::Game,
-            AppKind::Breaker => Icon::Breaker,
+            AppKind::Games => Icon::Games,
+            AppKind::Clock => Icon::Clock,
+            AppKind::Weather => Icon::Weather,
             AppKind::Settings => Icon::Settings,
             AppKind::About => Icon::About,
             AppKind::TaskManager => Icon::TaskManager,
@@ -303,7 +319,7 @@ const MENU: [(&str, Icon); 7] = [
     ("Open Terminal", Icon::Terminal),
     ("Ferrum Browser", Icon::Browser),
     ("Ask Ferrum AI", Icon::Assistant),
-    ("Next theme", Icon::Paint),
+    ("Next background", Icon::Paint),
     ("Settings", Icon::Settings),
     ("X-Ray mode", Icon::Monitor),
     ("Lock screen", Icon::Security),
@@ -378,7 +394,6 @@ pub fn run() {
     if crate::net::UP.load(Ordering::Relaxed) {
         notify("Network connected", "10.0.2.15 - open Ferrum Browser (F3) to surf the web");
     }
-    d.open(AppKind::Terminal);
     // Redraw only when something changed (input, terminal output, alerts) or when
     // an animated view needs its next frame. A full-screen redraw is expensive,
     // so an idle desktop should leave the CPU to the idle process.
@@ -419,7 +434,7 @@ pub fn run() {
             || d.windows.iter().any(|w| !w.minimized && w.app.wants_frames())
             || d.locked
             || d.fading();
-        let interval = if d.drag.is_some() || visible(AppKind::Game) || visible(AppKind::Breaker) {
+        let interval = if d.drag.is_some() || d.windows.iter().any(|w| !w.minimized && w.kind == AppKind::Games && w.app.wants_frames()) {
             16 // the game runs at 60 frames per second
         } else if animating || XRAY.load(Ordering::Relaxed) {
             33
@@ -559,6 +574,22 @@ impl Desktop {
         w.born = interrupts::ticks();
     }
 
+    /// Dropping a window on the left or right edge fills that half of the screen.
+    fn snap_half(&mut self, left: bool) {
+        let Some(i) = self.top_visible() else { return };
+        let (half, ch) = (self.w / 2, self.h - TOPBAR_H - TASKBAR_H - TITLE_H);
+        let w = &mut self.windows[i];
+        if !w.app.resizable() || w.restore.is_some() {
+            return;
+        }
+        let x = w.x.clamp(0, (self.w - w.content.w) as isize);
+        w.restore = Some((x, w.y, w.content.w, w.content.h));
+        w.x = if left { 0 } else { half as isize };
+        w.y = TOPBAR_H as isize;
+        w.content = Canvas::new(half, ch, ui::WIN_BG);
+        w.born = interrupts::ticks();
+    }
+
     /// Apps matching the launcher search, in launcher order.
     fn launcher_apps(&self) -> Vec<AppKind> {
         let q = self.query.to_ascii_lowercase();
@@ -670,6 +701,9 @@ impl Desktop {
         if !left {
             // dropping a window on the top edge maximises it (snap)
             if let Some(Drag::Move(..)) = self.drag {
+                if mx <= 2 || mx >= self.w as isize - 3 {
+                    self.snap_half(mx <= 2);
+                }
                 if my <= TOPBAR_H as isize + 2 {
                     if let Some(i) = self.top_visible() {
                         if self.windows[i].restore.is_none() {
@@ -744,6 +778,12 @@ impl Desktop {
         if ui::inside(mx, my, qx, qy, qw, qh) {
             self.launcher_open = true;
             self.query.clear();
+            return;
+        }
+
+        // the time in the corner opens the calendar
+        if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W {
+            self.open(AppKind::Clock);
             return;
         }
 
@@ -901,6 +941,10 @@ impl Desktop {
             crate::security::log(crate::security::Level::Alert, &alloc::format!("{}: {}", a.title, a.detail));
             self.toasts.push(Toast { title: a.title, detail: a.detail, until: now + 7000, alarm: true, born: now });
             task::spawn_kernel("beep", 6, crate::sound::alert_beep);
+        }
+        if crate::apps_daily::timer_rang() {
+            notify("Time is up", "Your timer has finished");
+            task::spawn_kernel("beep", 6, || (0..3).for_each(|_| crate::sound::play(&[(988, 120), (0, 70), (1319, 180), (0, 260)])));
         }
         for (title, detail) in core::mem::take(&mut *NOTES.lock()) {
             self.toasts.push(Toast { title, detail, until: now + 5000, alarm: false, born: now });
@@ -1311,12 +1355,11 @@ impl Desktop {
             if hot || active {
                 s.rrect(sx, dy + 4, SLOT, SLOT, 6, ui::WHITE, if active { 26 } else { 16 });
             }
-            let icon = if i == 0 { Icon::Launcher } else { AppKind::ALL[i - 1].icon() };
             let pad = (SLOT - ICON) as isize / 2;
             if i == 0 {
                 draw_start_glyph(s, sx + SLOT as isize / 2, dy + 4 + SLOT as isize / 2, launcher);
             } else {
-                ui::icon(s, sx + pad, dy + 4 + pad, ICON, icon);
+                ui::icon(s, sx + pad, dy + 4 + pad, ICON, AppKind::ALL[i - 1].icon());
             }
             if i > 0 && open[i - 1] {
                 // a short pill under open apps; longer and in the accent colour when focused
@@ -1361,6 +1404,9 @@ impl Desktop {
         let cwid = font::width(&clock, 13, Weight::Regular).max(font::width(&date, 12, Weight::Regular)) as isize;
         font::draw(s, right - font::width(&clock, 13, Weight::Regular) as isize, ty, &clock, 13, Weight::Regular, ui::WHITE);
         font::draw(s, right - font::width(&date, 12, Weight::Regular) as isize, ty + 18, &date, 12, Weight::Regular, ui::MUTED);
+        if ui::inside(mx, my, dw as isize - CLOCK_W, dy, CLOCK_W as usize, dh) {
+            s.rrect(dw as isize - CLOCK_W + 2, dy + 5, CLOCK_W as usize - 6, dh - 12, 6, ui::WHITE, 18);
+        }
         let mut rx = right - cwid - 26;
         // firewall shield
         let fw_on = crate::security::FIREWALL.lock().enabled;

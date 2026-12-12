@@ -53,7 +53,7 @@ pub struct Field {
 
 impl Field {
     /// Returns true when Enter was pressed.
-    fn key(&mut self, key: Key) -> bool {
+    pub fn key(&mut self, key: Key) -> bool {
         match key {
             Key::Enter => return true,
             Key::Backspace => {
@@ -66,7 +66,7 @@ impl Field {
         false
     }
 
-    fn draw(&self, c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, placeholder: &str, prefix: Option<(&str, Color)>) {
+    pub fn draw(&self, c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, placeholder: &str, prefix: Option<(&str, Color)>) {
         c.rrect(x, y, w, h, h / 2, FIELD, 255);
         c.rrect_outline(x, y, w, h, h / 2, if self.focused { ui::accent() } else { ui::LINE }, 255);
         let mut tx = x + 16;
@@ -99,9 +99,9 @@ pub struct Job<T> {
     pub result: Option<T>,
 }
 
-type Shared<T> = Arc<Mutex<Job<T>>>;
+pub type Shared<T> = Arc<Mutex<Job<T>>>;
 
-fn start_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(usize)) -> T + Send + 'static) -> Shared<T> {
+pub fn start_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(usize)) -> T + Send + 'static) -> Shared<T> {
     let job: Shared<T> = Arc::new(Mutex::new(Job { done: false, progress: 0, result: None }));
     let j2 = job.clone();
     task::spawn_kernel(name, 6, move || {

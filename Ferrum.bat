@@ -43,7 +43,7 @@ start "Ferrum HTTPS gateway" /min powershell -NoProfile -ExecutionPolicy Bypass 
 set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on,show-menubar=off -full-screen"
 if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
 
-set "COMMON=-accel whpx -accel tcg -m 512M -serial stdio -no-reboot -name "Ferrum OS" -nic user,model=rtl8139 %DISPLAY_OPTS%"
+set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "Ferrum OS" -nic user,model=rtl8139 %DISPLAY_OPTS%"
 
 echo ==^> Booting Ferrum OS...
 if /i "%~1"=="uefi" (

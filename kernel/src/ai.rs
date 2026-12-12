@@ -103,7 +103,7 @@ pub fn think(question: &str) -> Reply {
 
     // ---- actions: open apps -----------------------------------------------------
     if has(&ws, &["open", "launch", "start", "show", "kholo", "khol"]) {
-        let apps: [(&[&str], AppKind); 16] = [
+        let apps: [(&[&str], AppKind); 17] = [
             (&["browser", "internet", "web", "chrome", "google"], AppKind::Browser),
             (&["terminal", "shell", "console"], AppKind::Terminal),
             (&["files", "file", "explorer"], AppKind::Files),
@@ -113,8 +113,9 @@ pub fn think(question: &str) -> Reply {
             (&["notes", "notepad", "editor"], AppKind::Notes),
             (&["calculator", "calc"], AppKind::Calculator),
             (&["paint", "draw"], AppKind::Paint),
-            (&["breaker", "bricks", "brick"], AppKind::Breaker),
-            (&["game"], AppKind::Game),
+            (&["game", "games", "snake", "breaker"], AppKind::Games),
+            (&["clock", "calendar", "timer", "stopwatch"], AppKind::Clock),
+            (&["weather", "mausam"], AppKind::Weather),
             (&["settings", "theme"], AppKind::Settings),
             (&["about"], AppKind::About),
             (&["security", "firewall", "antivirus"], AppKind::Security),
