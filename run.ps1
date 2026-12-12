@@ -31,5 +31,9 @@ if ($Uefi) {
     $qemuArgs += @("-drive", "format=raw,file=$(Join-Path $images 'ferrum-bios.img')")
 }
 
+# the HTTPS gateway lets Ferrum Browser open https sites and Ferrum AI reach the online model
+$gw = Start-Process powershell -PassThru -WindowStyle Minimized -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $proj 'gateway.ps1')`"")
+
 Write-Host "==> Booting Ferrum OS in QEMU..." -ForegroundColor DarkYellow
 & $qemu @qemuArgs
+if ($gw -and -not $gw.HasExited) { Stop-Process -Id $gw.Id -Force -ErrorAction SilentlyContinue }

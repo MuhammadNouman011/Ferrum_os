@@ -28,7 +28,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Ferrum Browser:** tabs, an omnibox, smooth scrolling and a reading view, on its own HTML engine (tokenizer, entities, proportional-font layout) with links, history and search
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
-- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, a taskbar and start menu, compositing window manager, right-click menu, notifications, three themes and 15 apps
+- **A desktop in Full HD:** anti-aliased IBM Plex Sans text and icons, desktop shortcuts (double-click to open), a Windows-style taskbar with a search box and a start menu, compositing window manager, right-click menu, notifications, three themes and 15 apps
 - **Ember Catch:** an arcade game with particles, combos and levels, steered with the mouse
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live

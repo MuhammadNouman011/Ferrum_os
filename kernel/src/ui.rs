@@ -262,8 +262,29 @@ pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
     let i = match cache.iter().position(|e| e.which == which && e.size == size) {
         Some(i) => i,
         None => {
+            // paint at 4x and average down: smooth, anti-aliased edges on every shape
+            const SS: usize = 4;
+            let mut hi = Canvas::new(size * SS, size * SS, WHITE);
+            paint_icon(&mut hi, 0, 0, size * SS, which);
             let mut art = Canvas::new(size, size, WHITE);
-            paint_icon(&mut art, 0, 0, size, which);
+            for ty in 0..size {
+                for tx in 0..size {
+                    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                    for sy in 0..SS {
+                        for sx in 0..SS {
+                            let p = hi.get(tx * SS + sx, ty * SS + sy);
+                            r += p.r as u32;
+                            g += p.g as u32;
+                            b += p.b as u32;
+                        }
+                    }
+                    let n = (SS * SS) as u32;
+                    art.put(tx as isize, ty as isize, Color::rgb((r / n) as u8, (g / n) as u8, (b / n) as u8));
+                }
+            }
+            // a light rim on top and a darker one at the bottom give the tile depth
+            art.blend_rect(0, 0, size, 1, WHITE, 70);
+            art.blend_rect(0, size as isize - 1, size, 1, Color::rgb(0, 0, 0), 60);
             cache.push(CachedIcon { which, size, art });
             cache.len() - 1
         }
@@ -359,9 +380,12 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
             }
         }
         Icon::Game => {
-            c.disc(x + 6 * u, y + 7 * u, 3 * u, Color::hex(0xffd166), 255);
-            c.disc(x + 6 * u, y + 7 * u, 2 * u, Color::hex(0xfff1c2), 255);
-            c.disc(x + 6 * u, y + 4 * u, u + 1, Color::hex(0xffd166), 255);
+            // a flame: three nested teardrops, hottest in the middle
+            let layers = [(9 * u, 7 * u / 2, 0xffd166u32), (7 * u, 5 * u / 2, 0xffeaa6), (9 * u / 2, 3 * u / 2, 0xffffff)];
+            let base = y + 10 * u + u / 2;
+            for (h, w, col) in layers {
+                flame(c, x + 6 * u, base, h, w, Color::hex(col));
+            }
         }
         Icon::Settings => {
             let (cx, cy) = (x + 6 * u, y + 6 * u);
@@ -373,8 +397,9 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
             c.disc(cx, cy, u + 2, bottom, 255);
         }
         Icon::About => {
-            let f = if size >= 44 { FontSize::Medium } else { FontSize::Small };
-            centered(c, x, size, y + s / 2 - f.height() as isize / 2, "Fe", f, true, ink);
+            let px = (size * 46 / 100).max(8) as u16;
+            let lh = crate::font::line_height(px) as isize;
+            crate::font::centered(c, x, size, y + s / 2 - lh / 2, "Fe", px, crate::font::Weight::Semibold, ink);
         }
         Icon::TaskManager => {
             // three process rows with CPU bars of different lengths
@@ -441,6 +466,20 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
                 c.rrect(x + 2 * u + i * 2 * u + i * u / 2, y + 10 * u - bh, (3 * u / 2) as usize, bh as usize, 2, ink, 240);
             }
         }
+    }
+}
+
+/// A teardrop flame standing on `base`: round bottom of half-width `w`, tapering
+/// to a point `h` pixels up, with a slight lean to the right.
+fn flame(c: &mut Canvas, cx: isize, base: isize, h: isize, w: isize, col: Color) {
+    c.disc(cx, base - w, w, col, 255);
+    let top = h - w; // height of the tapering part
+    for k in 0..top.max(1) {
+        let f = (top - k) as f32 / top.max(1) as f32; // 1 at the widest row, 0 at the tip
+        let half = (w as f32 * f * (1.0 + f) / 2.0) as isize;
+        let lean = ((1.0 - f) * (1.0 - f) * w as f32 / 3.0) as isize;
+        let yy = base - w - k;
+        c.fill_rect(cx + lean - half, yy, (2 * half).max(1) as usize, 1, col);
     }
 }
 

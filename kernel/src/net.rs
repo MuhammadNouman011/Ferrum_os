@@ -812,7 +812,7 @@ fn http_once(target_ip: [u8; 4], port: u16, host_header: &str, path: &str, progr
         "GET {path} HTTP/1.0\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (Ferrum OS; x86_64) FerrumBrowser/2.0\r\nAccept: text/html,text/plain,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
     );
     conn.send_all(req.as_bytes())?;
-    let raw = conn.read_to_end(4 << 20, 15_000, progress)?;
+    let raw = conn.read_to_end(4 << 20, 30_000, progress)?; // the gateway may take a while on big sites
     drop(conn);
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(NetError::Timeout)?;
     let head = core::str::from_utf8(&raw[..split]).unwrap_or("");
@@ -856,6 +856,21 @@ pub fn gateway_alive() -> bool {
     TcpConn::connect(GATEWAY, GATEWAY_PORT, 800).is_ok()
 }
 
+/// FrogFind's "You're about to visit ... Continue >" page: returns the path of
+/// the Continue link so the browser can follow it without a click.
+fn frogfind_continue(body: &[u8]) -> Option<String> {
+    let text = core::str::from_utf8(body).ok()?;
+    if !text.contains("about to visit") {
+        return None;
+    }
+    let at = text.find("Continue")?;
+    let href = text[..at].rfind("href=\"")? + 6;
+    let end = href + text[href..].find('"')?;
+    let link = text[href..end].replace("&amp;", "&");
+    let link = link.trim_start_matches("http://frogfind.com");
+    Some(if link.starts_with('/') { String::from(link) } else { alloc::format!("/{link}") })
+}
+
 /// Downloads a page. Plain http goes straight to the server. https needs
 /// encryption (TLS), so it is fetched by the gateway helper on the host,
 /// or, if that is not running, by the free FrogFind proxy.
@@ -873,7 +888,12 @@ pub fn http_get(url: &Url, progress: &dyn Fn(usize)) -> Result<Response, NetErro
                 Err(_) => {
                     let ip = resolve("frogfind.com")?;
                     let path = alloc::format!("/read.php?a={}", url_encode(&target));
-                    let (s, h, b) = http_once(ip, 80, "frogfind.com", &path, progress)?;
+                    let (mut s, mut h, mut b) = http_once(ip, 80, "frogfind.com", &path, progress)?;
+                    // FrogFind asks for one extra click on links from outside: take it
+                    if let Some(next) = frogfind_continue(&b) {
+                        let r = http_once(ip, 80, "frogfind.com", &next, progress)?;
+                        (s, h, b) = r;
+                    }
                     (s, h, b, "frogfind")
                 }
             }

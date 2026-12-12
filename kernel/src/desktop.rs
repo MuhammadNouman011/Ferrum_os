@@ -20,11 +20,21 @@ pub const TITLE_H: usize = 40;
 /// The desktop has no top bar any more: everything lives in the taskbar.
 pub const TOPBAR_H: usize = 0;
 /// Height of the taskbar at the bottom of the screen.
-pub const TASKBAR_H: usize = 52;
+pub const TASKBAR_H: usize = 64;
 /// taskbar slot (hover square) and icon size
-const SLOT: usize = 44;
-const ICON: usize = 30;
+const SLOT: usize = 52;
+const ICON: usize = 40;
 const WIN_R: usize = 8;
+/// the "Search" box next to the start button
+const SEARCH_W: usize = 230;
+/// shortcuts on the desktop (double-click to open), like Windows
+const DESK: [AppKind; 6] = [AppKind::Files, AppKind::Browser, AppKind::Assistant, AppKind::Terminal, AppKind::Game, AppKind::Settings];
+const DESK_W: usize = 92;
+const DESK_H: usize = 96;
+
+fn desk_cell(i: usize) -> (isize, isize) {
+    (14, 14 + (i * (DESK_H + 6)) as isize)
+}
 /// width of a caption button (minimise, maximise, close)
 const CAP_W: usize = 46;
 
@@ -221,11 +231,11 @@ const POWER: [(&str, Power); 4] = [
     ("Restart", Power::Reboot),
     ("Shut down", Power::Shutdown),
 ];
-const LAUNCH_W: usize = 640;
+const LAUNCH_W: usize = 680;
 const LAUNCH_H: usize = 560;
 const LAUNCH_COLS: usize = 6;
-const CELL_W: usize = 96;
-const CELL_H: usize = 88;
+const CELL_W: usize = 104;
+const CELL_H: usize = 108;
 /// the start menu's account and power row
 const FOOT_H: usize = 66;
 
@@ -278,6 +288,9 @@ pub struct Desktop {
     /// for double-clicking a title bar
     last_title_click: u64,
     last_title_kind: Option<AppKind>,
+    /// the selected desktop shortcut and when it was last clicked (for double-click)
+    desk_sel: Option<usize>,
+    desk_click: u64,
 }
 
 /// Right-click menu on the desktop.
@@ -354,6 +367,8 @@ pub fn run() {
         menu: None,
         last_title_click: 0,
         last_title_kind: None,
+        desk_sel: None,
+        desk_click: 0,
     };
     if crate::net::UP.load(Ordering::Relaxed) {
         notify("Network connected", "10.0.2.15 - open Ferrum Browser (F3) to surf the web");
@@ -476,7 +491,7 @@ impl Desktop {
         let (cw, ch) = apps::content_size(kind, self.w, self.h);
         let free_h = self.h - TOPBAR_H - TASKBAR_H;
         let (x, y) = match kind {
-            AppKind::Terminal => (40, TOPBAR_H as isize + 14),
+            AppKind::Terminal => (136, TOPBAR_H as isize + 14), // right of the desktop shortcuts
             _ => (
                 (self.w as isize - cw as isize) / 2 + self.cascade,
                 (TOPBAR_H as isize + (free_h as isize - (ch + TITLE_H) as isize) / 2 + self.cascade / 2)
@@ -711,6 +726,14 @@ impl Desktop {
             return;
         }
 
+        // the search box opens the start menu, ready for typing
+        let (qx, qy, qw, qh) = self.dock_search();
+        if ui::inside(mx, my, qx, qy, qw, qh) {
+            self.launcher_open = true;
+            self.query.clear();
+            return;
+        }
+
         // dock
         if let Some(slot) = self.dock_hit(mx, my) {
             if slot == 0 {
@@ -769,6 +792,21 @@ impl Desktop {
                 w.app.on_click(lx, ly, cw, ch);
                 self.drag = Some(Drag::Content);
             }
+        } else if let Some(k) = (0..DESK.len()).find(|&k| {
+            let (x, y) = desk_cell(k);
+            ui::inside(mx, my, x, y, DESK_W, DESK_H)
+        }) {
+            // desktop shortcut: click selects, double-click opens
+            let now = interrupts::ticks();
+            if self.desk_sel == Some(k) && now.saturating_sub(self.desk_click) < 500 {
+                self.desk_sel = None;
+                self.open(DESK[k]);
+            } else {
+                self.desk_sel = Some(k);
+                self.desk_click = now;
+            }
+        } else {
+            self.desk_sel = None;
         }
     }
 
@@ -820,8 +858,15 @@ impl Desktop {
     /// Left edge of taskbar slot `i` (slot 0 is the start button); the row is centred.
     fn dock_slot_x(&self, i: usize) -> isize {
         let n = self.dock_slots();
-        let row = n * SLOT + (n - 1) * 4;
-        (self.w as isize - row as isize) / 2 + (i * (SLOT + 4)) as isize
+        let row = n * SLOT + (n - 1) * 4 + SEARCH_W + 4;
+        let base = (self.w as isize - row as isize) / 2;
+        if i == 0 { base } else { base + (SEARCH_W + 4) as isize + (i * (SLOT + 4)) as isize }
+    }
+
+    /// The search box: (x, y, w, h).
+    fn dock_search(&self) -> (isize, isize, usize, usize) {
+        let (_, dy, _, dh) = self.dock_rect();
+        (self.dock_slot_x(0) + SLOT as isize + 4, dy + (dh as isize - 40) / 2 - 2, SEARCH_W, 40)
     }
 
     fn dock_hit(&self, mx: isize, my: isize) -> Option<usize> {
@@ -871,10 +916,23 @@ impl Desktop {
             return;
         }
         // layer 1: wallpaper + widgets; the widgets only change once a second
-        let bg_key = (time::uptime_us() / 1_000_000) << 4 | self.theme as u64;
+        let mx = mouse::X.load(Ordering::Relaxed) as isize;
+        let my = mouse::Y.load(Ordering::Relaxed) as isize;
+        let covered = self.launcher_open || self.windows.iter().any(|w| !w.minimized && w.contains(mx, my));
+        let desk_hover = if covered {
+            None
+        } else {
+            (0..DESK.len()).find(|&k| {
+                let (x, y) = desk_cell(k);
+                ui::inside(mx, my, x, y, DESK_W, DESK_H)
+            })
+        };
+        let code = |o: Option<usize>| o.map(|v| v as u64 + 1).unwrap_or(0);
+        let bg_key = (time::uptime_us() / 1_000_000) << 12 | code(desk_hover) << 8 | code(self.desk_sel) << 4 | self.theme as u64;
         if bg_key != self.bg_key {
             self.bg.px.copy_from_slice(&self.wallpaper.px);
             Self::draw_widgets(self.w, &mut self.bg);
+            Self::draw_desk_icons(&mut self.bg, desk_hover, self.desk_sel);
             self.bg_key = bg_key;
             t = perf_add(1, t);
         }
@@ -999,6 +1057,8 @@ impl Desktop {
         let mut k = (time::uptime_us() / 1_000_000) << 24;
         k |= (self.theme as u64) << 16 | (self.launcher_open as u64) << 15;
         k |= hover.map(|h| h as u64 + 1).unwrap_or(0) << 8;
+        let (qx, qy, qw, qh) = self.dock_search();
+        k |= (ui::inside(mx, my, qx, qy, qw, qh) as u64) << 14;
         k |= self.focused().map(|f| f as u64 + 1).unwrap_or(0);
         k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for (i, kind) in AppKind::ALL.iter().enumerate() {
@@ -1147,6 +1207,29 @@ impl Desktop {
     }
 
     /// Desktop widgets on the right: the time and live kernel stats.
+    /// Desktop shortcuts down the left edge, with a Windows-style hover and selection box.
+    fn draw_desk_icons(s: &mut Canvas, hover: Option<usize>, sel: Option<usize>) {
+        for (k, kind) in DESK.iter().enumerate() {
+            let (x, y) = desk_cell(k);
+            if sel == Some(k) {
+                s.rrect(x, y, DESK_W, DESK_H, 6, Color::hex(0x6aa6ff), 70);
+                s.rrect_outline(x, y, DESK_W, DESK_H, 6, Color::hex(0x8fbaff), 150);
+            } else if hover == Some(k) {
+                s.rrect(x, y, DESK_W, DESK_H, 6, ui::WHITE, 30);
+            }
+            ui::icon(s, x + (DESK_W as isize - 48) / 2, y + 8, 48, kind.icon());
+            let lines = font::wrap(kind.title(), 13, Weight::Regular, DESK_W - 8);
+            for (j, line) in lines.iter().take(2).enumerate() {
+                let lw = font::width(line, 13, Weight::Regular) as isize;
+                let lx = x + (DESK_W as isize - lw) / 2;
+                let ly = y + 60 + j as isize * 16;
+                // a soft dark shadow keeps the label readable on any wallpaper
+                font::draw_alpha(s, lx + 1, ly + 1, line, 13, Weight::Regular, Color::rgb(0, 0, 0), 200);
+                font::draw(s, lx, ly, line, 13, Weight::Regular, ui::WHITE);
+            }
+        }
+    }
+
     fn draw_widgets(sw: usize, s: &mut Canvas) {
         let cw = 300usize;
         let x = (sw - cw - 32) as isize;
@@ -1229,6 +1312,20 @@ impl Desktop {
                 let col = if is_focus { ui::accent() } else { Color::hex(0x9aa0aa) };
                 s.rrect(sx + (SLOT as isize - pw) / 2, dy + dh as isize - 6, pw as usize, 3, 1, col, 255);
             }
+        }
+
+        // the search box, Windows 11 style
+        {
+            let qx = xs[0] + SLOT as isize + 4;
+            let qy = dy + (dh as isize - 40) / 2 - 2;
+            let hot = ui::inside(mx, my, qx, qy, SEARCH_W, 40) && !launcher;
+            s.rrect(qx, qy, SEARCH_W, 40, 20, Color::hex(if hot { 0x3a3d45 } else { 0x2b2e35 }), 255);
+            s.rrect_outline(qx, qy, SEARCH_W, 40, 20, ui::WHITE, 26);
+            let (gx, gy) = (qx + 22, qy + 18);
+            s.disc(gx, gy, 7, ui::TEXT, 255);
+            s.disc(gx, gy, 5, Color::hex(if hot { 0x3a3d45 } else { 0x2b2e35 }), 255);
+            s.stroke(gx + 5, gy + 5, gx + 9, gy + 9, 2, ui::TEXT);
+            font::draw(s, qx + 42, qy + 10, "Search", 15, Weight::Regular, ui::MUTED);
         }
 
         // left: scheduler policy and load
@@ -1320,10 +1417,10 @@ impl Desktop {
             if i == 0 && !self.query.is_empty() {
                 s.rrect_outline(ix, iy, CELL_W, CELL_H, 8, ui::accent(), 220);
             }
-            ui::icon(s, ix + (CELL_W as isize - 40) / 2, iy + 12, 40, kind.icon());
+            ui::icon(s, ix + (CELL_W as isize - 56) / 2, iy + 12, 56, kind.icon());
             let t = font::fit(kind.title(), 13, Weight::Regular, CELL_W - 8);
             let tw = font::width(&t, 13, Weight::Regular) as isize;
-            font::draw(s, ix + (CELL_W as isize - tw) / 2, iy + 60, &t, 13, Weight::Regular, ui::TEXT);
+            font::draw(s, ix + (CELL_W as isize - tw) / 2, iy + 78, &t, 13, Weight::Regular, ui::TEXT);
         }
 
         // footer: the account and power actions
@@ -1379,14 +1476,14 @@ impl Desktop {
 /// near-opaque dark surface and a hairline rim.
 fn flyout(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
     s.shadow(x, y + 4, w, h, r, 20, 120);
-    s.rrect(x, y, w, h, r, ui::FLYOUT, 248);
+    s.rrect(x, y, w, h, r, ui::FLYOUT, 255);
     s.rrect_outline(x, y, w, h, r, ui::WHITE, 26);
 }
 
 /// The start button: four rounded squares, lit in the accent colour.
 fn draw_start_glyph(s: &mut Canvas, cx: isize, cy: isize, open: bool) {
-    let k = 9usize;
-    let g = 2isize;
+    let k = 11usize;
+    let g = 3isize;
     let col = if open { ui::accent().mix(ui::WHITE, 40) } else { ui::accent() };
     for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
         let x = cx + dx * (k as isize + g) + if dx == 0 { g / 2 } else { -g / 2 };
@@ -1534,7 +1631,7 @@ fn draw_window(s: &mut Canvas, w: &Window, focused: bool) {
     // app icon and title on the left
     let title = w.kind.title();
     let tc = if focused { ui::TEXT } else { Color::hex(0x8b919c) };
-    ui::icon(s, x + 14, y + (TITLE_H as isize - 18) / 2, 18, w.kind.icon());
+    ui::icon(s, x + 12, y + (TITLE_H as isize - 22) / 2, 22, w.kind.icon());
     font::draw(s, x + 42, y + (TITLE_H as isize - 18) / 2, title, 13, Weight::Regular, tc);
     if !maxed {
         s.rrect_outline(x, y, ww, wh, WIN_R, ui::WHITE, if focused { 30 } else { 16 });

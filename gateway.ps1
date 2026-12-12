@@ -81,7 +81,7 @@ while ($listener.IsListening) {
         continue
     }
     try {
-        $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $agent -TimeoutSec 20 -MaximumRedirection 8
+        $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $agent -Headers @{ "Accept-Language" = "en-US,en;q=0.9" } -TimeoutSec 25 -MaximumRedirection 8
         $html = [string]$resp.Content
         $type = [string]$resp.Headers["Content-Type"]
         if (-not $type) { $type = "text/html" }
