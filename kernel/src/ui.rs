@@ -243,6 +243,7 @@ pub enum Icon {
     Calculator,
     Paint,
     Game,
+    Breaker,
     Settings,
     About,
     TaskManager,
@@ -265,7 +266,25 @@ pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
             // paint at 4x and average down: smooth, anti-aliased edges on every shape
             const SS: usize = 4;
             let mut hi = Canvas::new(size * SS, size * SS, WHITE);
-            paint_icon(&mut hi, 0, 0, size * SS, which);
+            paint_icon(&mut hi, 0, 0, size * SS, which, true);
+            // the glyph casts a soft shadow onto the tile: find the glyph's pixels
+            // by comparing with the bare tile, then darken the tile below them
+            let mut bare = Canvas::new(size * SS, size * SS, WHITE);
+            paint_icon(&mut bare, 0, 0, size * SS, which, false);
+            let hs = size * SS;
+            let off = (size * SS / 28).max(2);
+            let mask: alloc::vec::Vec<bool> = hi.px.iter().zip(bare.px.iter()).map(|(a, b)| a != b).collect();
+            for yy in 0..hs {
+                for xx in 0..hs {
+                    let i = yy * hs + xx;
+                    if mask[i] {
+                        bare.px[i] = hi.px[i];
+                    } else if yy >= off && xx >= off / 2 && mask[(yy - off) * hs + xx - off / 2] {
+                        bare.px[i] = crate::canvas::blend_px(bare.px[i], 0, 70);
+                    }
+                }
+            }
+            let hi = bare;
             let mut art = Canvas::new(size, size, WHITE);
             for ty in 0..size {
                 for tx in 0..size {
@@ -301,7 +320,7 @@ struct CachedIcon {
 static ICONS: spin::Mutex<alloc::vec::Vec<CachedIcon>> = spin::Mutex::new(alloc::vec::Vec::new());
 
 /// Paints the square icon art (corners are rounded later, when it is copied).
-fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
+fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon, glyph: bool) {
     let s = size as isize;
     let r = size * 22 / 100;
     let (top, bottom) = match which {
@@ -313,6 +332,7 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
         Icon::Calculator => (Color::hex(0x5b6170), Color::hex(0x2b2f3a)),
         Icon::Paint => (Color::hex(0xff6bd5), Color::hex(0x8b3dff)),
         Icon::Game => (Color::hex(0xff8a3d), Color::hex(0xc2311a)),
+        Icon::Breaker => (Color::hex(0x7c5cff), Color::hex(0x2b1a7a)),
         Icon::Settings => (Color::hex(0x9aa3b5), Color::hex(0x4b5263)),
         Icon::About => (palette::EMBER, palette::RUST_DARK),
         Icon::TaskManager => (Color::hex(0x6d7cff), Color::hex(0x2c3bb8)),
@@ -325,6 +345,9 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
     // tile: gradient body, then a soft top highlight
     c.vline_gradient(x, y, size, size, top, bottom);
     c.rrect(x + 2, y + 1, size - 4, size / 2, r, WHITE, 18);
+    if !glyph {
+        return;
+    }
 
     let u = s / 12; // grid unit
     let ink = WHITE;
@@ -386,6 +409,20 @@ fn paint_icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
             for (h, w, col) in layers {
                 flame(c, x + 6 * u, base, h, w, Color::hex(col));
             }
+        }
+        Icon::Breaker => {
+            // three rows of glowing bricks, a ball and a paddle
+            let rows = [0xfff1c2u32, 0xffb347, 0xff6b3d];
+            for (r, col) in rows.iter().enumerate() {
+                for k in 0..3isize {
+                    if r == 2 && k == 1 {
+                        continue;
+                    }
+                    c.rrect(x + 2 * u + k * 3 * u - u / 2 + u / 4, y + 2 * u + r as isize * 3 * u / 2, (5 * u / 2) as usize, (u + u / 4) as usize, (u / 3) as usize, Color::hex(*col), 255);
+                }
+            }
+            c.disc(x + 6 * u + u / 2, y + 7 * u + u / 2, u, Color::hex(0xffffff), 255);
+            c.rrect(x + 3 * u, y + 9 * u + u / 2, (6 * u) as usize, u as usize, (u / 2) as usize, Color::hex(0xffffff), 240);
         }
         Icon::Settings => {
             let (cx, cy) = (x + 6 * u, y + 6 * u);

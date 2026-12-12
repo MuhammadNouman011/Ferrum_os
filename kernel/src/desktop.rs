@@ -28,7 +28,7 @@ const WIN_R: usize = 8;
 /// the "Search" box next to the start button
 const SEARCH_W: usize = 230;
 /// shortcuts on the desktop (double-click to open), like Windows
-const DESK: [AppKind; 6] = [AppKind::Files, AppKind::Browser, AppKind::Assistant, AppKind::Terminal, AppKind::Game, AppKind::Settings];
+const DESK: [AppKind; 7] = [AppKind::Files, AppKind::Browser, AppKind::Assistant, AppKind::Terminal, AppKind::Game, AppKind::Breaker, AppKind::Settings];
 const DESK_W: usize = 92;
 const DESK_H: usize = 96;
 
@@ -77,6 +77,7 @@ pub enum AppKind {
     Calculator,
     Paint,
     Game,
+    Breaker,
     Settings,
     About,
     TaskManager,
@@ -88,7 +89,7 @@ pub enum AppKind {
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 15] = [
+    pub const ALL: [AppKind; 16] = [
         AppKind::Terminal,
         AppKind::Browser,
         AppKind::Assistant,
@@ -102,6 +103,7 @@ impl AppKind {
         AppKind::Calculator,
         AppKind::Paint,
         AppKind::Game,
+        AppKind::Breaker,
         AppKind::Settings,
         AppKind::About,
     ];
@@ -115,6 +117,7 @@ impl AppKind {
             AppKind::Calculator => "Calculator",
             AppKind::Paint => "Paint",
             AppKind::Game => "Ember Catch",
+            AppKind::Breaker => "Forge Breaker",
             AppKind::Settings => "Settings",
             AppKind::About => "About Ferrum",
             AppKind::TaskManager => "Task Manager",
@@ -136,6 +139,7 @@ impl AppKind {
             "calc" | "calculator" => AppKind::Calculator,
             "paint" => AppKind::Paint,
             "game" => AppKind::Game,
+            "breaker" | "bricks" => AppKind::Breaker,
             "settings" => AppKind::Settings,
             "about" => AppKind::About,
             "tasks" | "taskmgr" => AppKind::TaskManager,
@@ -157,6 +161,7 @@ impl AppKind {
             AppKind::Calculator => Icon::Calculator,
             AppKind::Paint => Icon::Paint,
             AppKind::Game => Icon::Game,
+            AppKind::Breaker => Icon::Breaker,
             AppKind::Settings => Icon::Settings,
             AppKind::About => Icon::About,
             AppKind::TaskManager => Icon::TaskManager,
@@ -382,6 +387,7 @@ pub fn run() {
     let mut last_term = u64::MAX;
     let mut last_report = 0u64;
     let mut was_hot = false;
+    let mut last_move = 0u64;
     loop {
         let start = interrupts::ticks();
         let keys = interrupts::KEY_IRQS.load(Ordering::Relaxed);
@@ -413,7 +419,7 @@ pub fn run() {
             || d.windows.iter().any(|w| !w.minimized && w.app.wants_frames())
             || d.locked
             || d.fading();
-        let interval = if d.drag.is_some() || visible(AppKind::Game) {
+        let interval = if d.drag.is_some() || visible(AppKind::Game) || visible(AppKind::Breaker) {
             16 // the game runs at 60 frames per second
         } else if animating || XRAY.load(Ordering::Relaxed) {
             33
@@ -427,7 +433,9 @@ pub fn run() {
         // speed and hover effects catch up every 50 ms.
         let my = mouse::Y.load(Ordering::Relaxed).max(0) as usize;
         let hot = d.launcher_open || d.menu.is_some() || d.locked || my >= d.dock_strip_top() || my < TOPBAR_H;
-        let hover_due = moved && (hot || was_hot || start - last_frame >= 50);
+        // full redraws for hover effects at most ~60 times a second; in between
+        // only the cursor moves, so the pointer never waits for a whole frame
+        let hover_due = moved && start - last_frame >= if hot || was_hot { 16 } else { 50 };
         if dirty || hover_due || start - last_frame >= interval {
             d.compose();
             let t = time::rdtsc();
@@ -454,8 +462,13 @@ pub fn run() {
             perf_report();
         }
         let spent = interrupts::ticks() - start;
-        // check for input ~80 times a second; drawing only happens when needed
-        task::sleep_ms(12u64.saturating_sub(spent).max(4));
+        if moved {
+            last_move = start;
+        }
+        // while the mouse is moving, check it every 2 ms so the cursor follows the
+        // hand closely; otherwise ~80 times a second. Drawing only happens when needed.
+        let nap = if start.saturating_sub(last_move) < 250 { 2 } else { 12u64.saturating_sub(spent).max(4) };
+        task::sleep_ms(nap);
     }
 }
 

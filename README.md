@@ -25,11 +25,12 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
 - **Kernel shields:** a program that attacks kernel memory, runs a privileged instruction or fork-bombs the system is killed, and the kernel keeps running
 - **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
-- **Ferrum Browser:** tabs, an omnibox, smooth scrolling and a reading view, on its own HTML engine (tokenizer, entities, proportional-font layout) with links, history and search
+- **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
 - **A desktop in Full HD:** anti-aliased IBM Plex Sans text and icons, desktop shortcuts (double-click to open), a Windows-style taskbar with a search box and a start menu, compositing window manager, right-click menu, notifications, three themes and 15 apps
-- **Ember Catch:** an arcade game with particles, combos and levels, steered with the mouse
+- **Ember Catch:** an arcade game with particles, combos, levels, golden embers and a steam shield, steered with the mouse
+- **Forge Breaker:** a brick-breaker with glowing ingots, steel bricks, power-ups (wide paddle, triple ball, extra life) and a new wall pattern every level
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
@@ -38,7 +39,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | | |
 |---|---|
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
-| **Ferrum Browser** browsing the real web | **Ferrum AI** diagnosing the system |
+| **Ferrum Browser** showing a full web page | **Ferrum AI** diagnosing the system |
 | ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Terminal](docs/screenshots/terminal.png) | ![Network](docs/screenshots/network.png) |
@@ -47,6 +48,8 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | **Boot animation** | **Lock screen** |
 | ![Start menu](docs/screenshots/start.png) | ![Ember Catch](docs/screenshots/game.png) |
 | **Start menu** with app search | **Ember Catch** game |
+| ![Forge Breaker](docs/screenshots/breaker.png) | ![Wikipedia](docs/screenshots/browser-wiki.png) |
+| **Forge Breaker** game | Search and articles through Wikipedia |
 
 ## Quick start (Windows)
 
@@ -158,6 +161,9 @@ Plain `http://` sites are fetched entirely by Ferrum's own stack. Most sites now
 TLS inside the kernel is out of scope, so `https://` requests go through one of two free helpers:
 
 1. **`gateway.ps1`** on the host (started by `Ferrum.bat`). It needs no install and no admin rights, and listens only on localhost.
+   If Microsoft Edge or Google Chrome is installed, it also renders whole pages in a headless browser (`gateway-browser.ps1`)
+   and sends Ferrum JPEG pictures of them, which the kernel decodes with `zune-jpeg`. Searches go to Wikipedia,
+   because the big search engines block automated browsers.
 2. **[FrogFind](http://frogfind.com)**, a public proxy for simple browsers, used when the gateway isn't running.
 
 ### Security
@@ -245,6 +251,7 @@ src/main.rs        host-side launcher (builds images, starts QEMU)
 build.rs           creates the BIOS and UEFI disk images
 vendor/bootloader  bootloader 0.11, patched to build on low-memory machines and to boot in Full HD
 gateway.ps1        HTTPS helper for the browser
+gateway-browser.ps1  full-page renderer (headless Edge/Chrome) used by the gateway
 Ferrum.bat         Windows launcher
 ```
 
@@ -254,7 +261,8 @@ Ferrum.bat         Windows launcher
 - FerrumFS lives in RAM, so files are lost on reboot
 - User programs share one address space; the kernel is still protected from them
 - No TLS inside the kernel; HTTPS goes through the gateway helper or a proxy
-- The browser shows text, links and structure, but no images, CSS or JavaScript
+- Full pages need the gateway and Edge or Chrome on the host; Ferrum's own engine shows text, links and structure only
+- Search uses Wikipedia, since Google and DuckDuckGo block automated browsers
 
 ## Roadmap
 

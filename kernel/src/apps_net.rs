@@ -16,6 +16,7 @@ use crate::net::{self, Url};
 use crate::security;
 use crate::task;
 use crate::ui;
+use crate::webview::{self, Req, Web};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -172,6 +173,11 @@ pub struct Tab {
     want: usize,
     /// show the status bubble until this tick
     status_until: u64,
+    /// full-web mode: the page is rendered by the host's browser engine
+    web: Option<Web>,
+    tab_id: u32,
+    /// the address bar was just focused: the first key replaces its text (like Chrome)
+    addr_fresh: bool,
 }
 
 const HOME_HTML: &str = r#"<title>Ferrum Start</title>
@@ -221,13 +227,39 @@ impl Tab {
             content_w: 0,
             want: 0,
             status_until: 0,
+            web: None,
+            tab_id: webview::new_id(),
+            addr_fresh: false,
         };
         b.navigate(String::from(HOME), true);
         b
     }
 
     pub fn is_busy(&self) -> bool {
-        self.job.is_some() || self.address.focused
+        let now = crate::interrupts::ticks();
+        self.job.is_some() || self.address.focused || self.web.as_ref().map(|w| w.busy(now)).unwrap_or(false)
+    }
+
+    /// The tab's title for the tab strip.
+    fn tab_title(&self) -> String {
+        if let Some(w) = &self.web {
+            return match &w.frame {
+                Some(f) if !f.title.is_empty() => f.title.clone(),
+                Some(f) => display_url(&f.url),
+                None => String::from("Loading..."),
+            };
+        }
+        if self.job.is_some() {
+            return String::from("Loading...");
+        }
+        if self.is_home() {
+            return String::from("New Tab");
+        }
+        self.current.as_ref().map(|l| if l.title.is_empty() { display_url(&l.url) } else { l.title.clone() }).unwrap_or_default()
+    }
+
+    fn loading(&self) -> bool {
+        self.job.is_some() || self.web.as_ref().map(|w| w.loading()).unwrap_or(false)
     }
 
     /// Turns whatever was typed into a URL, a search or an internal page.
@@ -246,6 +278,34 @@ impl Tab {
 
     fn navigate(&mut self, target: String, push: bool) {
         let target = Self::normalize(&target);
+        // full pages (pictures, styles, scripts) when the host can render them
+        if !target.starts_with("ferrum://") && net::UP.load(Ordering::Relaxed) && !webview::UNAVAILABLE.load(Ordering::Relaxed) {
+            let url = match target.strip_prefix("search:") {
+                Some(q) => alloc::format!("https://en.wikipedia.org/w/index.php?search={}", net::url_encode(q)),
+                None => target.clone(),
+            };
+            let now = crate::interrupts::ticks();
+            self.job = None;
+            self.address.text = url.clone();
+            self.address.focused = false;
+            self.hover_link = None;
+            self.status = alloc::format!("Loading {} ...", display_url(&url));
+            self.load_started = now;
+            match &mut self.web {
+                Some(w) => {
+                    w.push(Req::Open(url.clone()));
+                    w.wanted = url;
+                }
+                None => self.web = Some(Web::new(self.tab_id, url, now)),
+            }
+            return;
+        }
+        self.web = None;
+        self.navigate_text(target, push);
+    }
+
+    /// Loads a page with Ferrum's own engine: text, links and structure.
+    fn navigate_text(&mut self, target: String, push: bool) {
         if push {
             self.history.truncate(if self.history.is_empty() { 0 } else { self.pos + 1 });
             self.history.push(target.clone());
@@ -347,6 +407,10 @@ impl Tab {
     }
 
     pub fn scroll_by(&mut self, d: isize) {
+        if let Some(w) = &mut self.web {
+            w.scroll(d);
+            return;
+        }
         self.want = (self.want as isize + d).clamp(0, self.max_scroll() as isize) as usize;
     }
 
@@ -357,11 +421,50 @@ impl Tab {
 
     pub fn on_key(&mut self, key: Key) {
         if self.address.focused {
+            if self.addr_fresh {
+                // the whole address is selected: typing replaces it
+                self.addr_fresh = false;
+                match key {
+                    Key::Char(c) if c >= ' ' => self.address.text.clear(),
+                    Key::Backspace => {
+                        self.address.text.clear();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if key == Key::Escape {
+                self.address.focused = false;
+                if let Some(f) = self.web.as_ref().and_then(|w| w.frame.as_ref()) {
+                    self.address.text = f.url.clone();
+                }
+                return;
+            }
             if self.address.key(key) {
                 let t = self.address.text.clone();
                 if !t.trim().is_empty() {
                     self.navigate(t, true);
                 }
+            }
+            return;
+        }
+        if let Some(w) = &mut self.web {
+            // keys go to the page, like in any browser
+            let r = match key {
+                Key::Char(c) if c >= ' ' => Some(Req::Type(String::from(c))),
+                Key::Enter => Some(Req::Key("Enter")),
+                Key::Backspace => Some(Req::Key("Backspace")),
+                Key::Tab => Some(Req::Key("Tab")),
+                Key::Escape => Some(Req::Key("Escape")),
+                Key::Up => Some(Req::Key("ArrowUp")),
+                Key::Down => Some(Req::Key("ArrowDown")),
+                Key::Left => Some(Req::Key("ArrowLeft")),
+                Key::Right => Some(Req::Key("ArrowRight")),
+                Key::F(5) => Some(Req::Reload),
+                _ => None,
+            };
+            if let Some(r) = r {
+                w.push(r);
             }
             return;
         }
@@ -387,6 +490,10 @@ impl Tab {
     }
 
     fn back(&mut self) {
+        if let Some(w) = &mut self.web {
+            w.push(Req::Back);
+            return;
+        }
         if self.pos > 0 && self.job.is_none() {
             self.pos -= 1;
             let u = self.history[self.pos].clone();
@@ -395,6 +502,10 @@ impl Tab {
     }
 
     fn forward(&mut self) {
+        if let Some(w) = &mut self.web {
+            w.push(Req::Forward);
+            return;
+        }
         if self.pos + 1 < self.history.len() && self.job.is_none() {
             self.pos += 1;
             let u = self.history[self.pos].clone();
@@ -403,6 +514,10 @@ impl Tab {
     }
 
     fn reload(&mut self) {
+        if let Some(w) = &mut self.web {
+            w.push(Req::Reload);
+            return;
+        }
         if let Some(u) = self.history.get(self.pos).cloned() {
             self.navigate(u, false);
         }
@@ -427,6 +542,9 @@ impl Tab {
                 }
             }
             if x > 170 {
+                if !self.address.focused {
+                    self.addr_fresh = true;
+                }
                 self.address.focused = true;
                 if self.address.text.starts_with("ferrum://") {
                     self.address.text.clear();
@@ -435,6 +553,19 @@ impl Tab {
             return;
         }
         self.address.focused = false;
+        self.addr_fresh = false;
+        if let Some(w) = &mut self.web {
+            let py = y - TOOLBAR_H as isize;
+            if x > self.content_w as isize - 14 {
+                if let Some(t) = w.scroll_target(py, self.content_h) {
+                    self.dragging_bar = true;
+                    w.push(Req::ScrollTo(t));
+                    return;
+                }
+            }
+            w.push(Req::Click(x, py));
+            return;
+        }
         // scroll bar on the right edge
         if x > self.content_w as isize - 14 && self.total_h > self.content_h {
             self.dragging_bar = true;
@@ -466,6 +597,14 @@ impl Tab {
     }
 
     pub fn on_drag(&mut self, _x: isize, y: isize) {
+        if let Some(w) = &mut self.web {
+            if self.dragging_bar {
+                if let Some(t) = w.scroll_target(y - TOOLBAR_H as isize, self.content_h) {
+                    w.push(Req::ScrollTo(t));
+                }
+            }
+            return;
+        }
         if self.dragging_bar && self.content_h > 0 {
             let rel = (y - TOOLBAR_H as isize).clamp(0, self.content_h as isize) as usize;
             self.want = rel * self.max_scroll() / self.content_h.max(1);
@@ -517,6 +656,10 @@ impl Tab {
         let (w, h) = (c.w, c.h);
         self.content_w = w;
         self.content_h = h.saturating_sub(TOOLBAR_H);
+        if self.web.is_some() {
+            self.render_web(c);
+            return;
+        }
         let col_w = (w.saturating_sub(14 + 2 * PAGE_PAD)).min(COLUMN_MAX);
         self.relayout(col_w);
         let max = self.max_scroll();
@@ -558,7 +701,78 @@ impl Tab {
     }
 
     fn is_home(&self) -> bool {
-        self.current.as_ref().map(|l| l.url == HOME).unwrap_or(false) && self.job.is_none()
+        self.web.is_none() && self.current.as_ref().map(|l| l.url == HOME).unwrap_or(false) && self.job.is_none()
+    }
+
+    /// A page from the host's browser engine: the picture, the toolbar and a status bubble.
+    fn render_web(&mut self, c: &mut Canvas) {
+        let (w, h) = (c.w, c.h);
+        let now = crate::interrupts::ticks();
+        let ev = self.web.as_mut().unwrap().pump(now, w, self.content_h);
+        match ev {
+            webview::Event::Fallback(e) => {
+                // no renderer: show the page with Ferrum's own engine instead
+                let url = self.web.take().map(|w| w.wanted).unwrap_or_default();
+                self.navigate_text(url, true);
+                self.status = alloc::format!("Text view ({})", e.trim());
+                self.status_until = now + 4000;
+                self.render(c);
+                return;
+            }
+            webview::Event::Frame => {
+                let web = self.web.as_ref().unwrap();
+                if let Some(f) = &web.frame {
+                    if !self.address.focused {
+                        self.address.text = f.url.clone();
+                    }
+                }
+                if !web.loading() && self.load_started != 0 {
+                    let secs = now.saturating_sub(self.load_started);
+                    self.status = alloc::format!("Done in {}.{} s  -  rendered by the full web engine", secs / 1000, secs / 100 % 10);
+                    self.status_until = now + 2000;
+                    self.load_started = 0;
+                }
+            }
+            webview::Event::None => {}
+        }
+        c.fill_rect(0, TOOLBAR_H as isize, w, self.content_h, Color::hex(0xffffff));
+        let web = self.web.as_ref().unwrap();
+        if web.frame.is_some() {
+            web.draw(c, TOOLBAR_H, self.content_h);
+        } else {
+            // first load: a calm spinner and the address
+            let (cx, cy) = (w as isize / 2, TOOLBAR_H as isize + self.content_h as isize / 2 - 20);
+            let k = (now / 70) as usize;
+            for d in 0..12usize {
+                let (s, co) = ui::circle_point(((k + d) % 12) * 64 / 12);
+                let a = (30 + d * 18).min(255) as u8;
+                c.disc(cx + (s * 18.0) as isize, cy - (co * 18.0) as isize, 3, Color::hex(0x1a73e8), a);
+            }
+            let t = alloc::format!("Opening {}", display_url(&web.wanted));
+            let t = font::fit(&t, 15, Weight::Regular, w.saturating_sub(80));
+            font::centered(c, 0, w, cy + 34, &t, 15, Weight::Regular, Color::hex(0x5f6368));
+        }
+        let loading = web.loading();
+        let err = web.error.clone();
+        self.draw_toolbar(c);
+        if loading {
+            let x = ((now / 3) % (w as u64 + 240)) as isize - 240;
+            c.fill_rect(x, TOOLBAR_H as isize - 3, 240, 3, Color::hex(0x1a73e8));
+        }
+        let bubble = match err {
+            Some(e) => Some(alloc::format!("Error: {e}")),
+            None if loading => Some(alloc::format!("Loading {} ...", display_url(&self.address.text))),
+            None if now < self.status_until => Some(self.status.clone()),
+            None => None,
+        };
+        if let Some(text) = bubble {
+            let text = font::fit(&text, 13, Weight::Regular, w / 2);
+            let tw = font::width(&text, 13, Weight::Regular) + 20;
+            let by = h as isize - 28;
+            c.rrect(0, by, tw, 28, 6, Color::hex(0xf1f3f4), 255);
+            c.rrect_outline(0, by, tw, 28, 6, Color::hex(0xd3d6db), 255);
+            font::draw(c, 10, by + 5, &text, 13, Weight::Regular, Color::hex(0x3c4043));
+        }
     }
 
     /// Left edge of the reading column.
@@ -697,8 +911,8 @@ impl Tab {
         let by = TABS_H as isize;
         c.fill_rect(0, by, w, BAR_H, Color::hex(0xffffff));
         c.fill_rect(0, TOOLBAR_H as isize - 1, w, 1, Color::hex(0xdadce0));
-        let can_back = self.pos > 0;
-        let can_fwd = self.pos + 1 < self.history.len();
+        let can_back = self.pos > 0 || self.web.is_some();
+        let can_fwd = self.pos + 1 < self.history.len() || self.web.is_some();
         for (bx, label) in self.buttons() {
             let enabled = match label {
                 "<" => can_back,
@@ -746,6 +960,11 @@ impl Tab {
             let full = self.address.text.as_str();
             let shown = if focused { tail_fit(full, 15, room) } else { display_url(full) };
             let shown = font::fit(&shown, 15, Weight::Regular, room);
+            if focused && self.addr_fresh {
+                // selected text, as when Chrome's omnibox gets focus
+                let sw = font::width(&shown, 15, Weight::Regular);
+                c.rrect(tx - 2, oy + 6, sw + 4, 22, 3, Color::hex(0xc2dbff), 255);
+            }
             let end = if !focused {
                 let host_end = shown.find('/').unwrap_or(shown.len());
                 let a = font::draw(c, tx, oy + 7, &shown[..host_end], 15, Weight::Regular, Color::hex(0x202124));
@@ -845,6 +1064,10 @@ impl Browser {
     }
 
     fn close_tab(&mut self, i: usize) {
+        if self.tabs[i].web.is_some() {
+            let id = self.tabs[i].tab_id;
+            task::spawn_kernel("webview", 6, move || webview::close(id));
+        }
         if self.tabs.len() == 1 {
             // closing the last tab leaves a fresh one, like a new window
             self.tabs[0] = Tab::new();
@@ -919,15 +1142,10 @@ impl Browser {
                 }
             }
             let t = &self.tabs[i];
-            let title = if t.job.is_some() {
-                String::from("Loading...")
-            } else {
-                t.current.as_ref().map(|l| if l.title.is_empty() { display_url(&l.url) } else { l.title.clone() }).unwrap_or_default()
-            };
-            let title = if t.is_home() { String::from("New Tab") } else { title };
+            let title = t.tab_title();
             // favicon: a spinner while loading, otherwise the site's initial
             let (fx, fy) = (tx + 22, 6 + (TABS_H as isize - 6) / 2);
-            if t.job.is_some() {
+            if t.loading() {
                 let k = (crate::interrupts::ticks() / 60) as usize;
                 for d in 0..8usize {
                     let (s, co) = ui::circle_point(((k + d) % 8) * 8);

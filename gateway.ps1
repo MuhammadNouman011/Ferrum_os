@@ -62,8 +62,22 @@ function Ask-AI([string]$q, [string]$ctx) {
     return $t.Trim()
 }
 
+# full web pages through a headless Edge/Chrome (see gateway-browser.ps1)
+. (Join-Path $PSScriptRoot "gateway-browser.ps1")
+Stop-RbBrowser
+
+try {
 while ($listener.IsListening) {
     $ctx = $listener.GetContext()
+    if ($ctx.Request.Url.AbsolutePath.StartsWith("/rb/")) {
+        try {
+            Invoke-RbRequest $ctx
+        } catch {
+            Write-Host "  page renderer: $($_.Exception.Message)" -ForegroundColor Red
+            try { Send-Text $ctx 503 "text/plain" ("Renderer error: " + $_.Exception.Message) $null } catch {}
+        }
+        continue
+    }
     if ($ctx.Request.Url.AbsolutePath -eq "/ai") {
         try {
             $answer = Ask-AI $ctx.Request.QueryString["q"] $ctx.Request.QueryString["ctx"]
@@ -120,4 +134,7 @@ while ($listener.IsListening) {
         Send-Text $ctx $code "text/html" "<title>Gateway error</title><h1>Could not fetch the page</h1><p>$([Net.WebUtility]::HtmlEncode($msg))</p>" $url
         Write-Host "  $url  failed: $msg" -ForegroundColor Red
     }
+}
+} finally {
+    Stop-RbBrowser
 }

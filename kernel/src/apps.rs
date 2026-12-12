@@ -26,6 +26,7 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Calculator => (300, 446),
         AppKind::Paint => (660, 430),
         AppKind::Game => (820, 600),
+        AppKind::Breaker => (860, 620),
         AppKind::Settings => (560, 420),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
@@ -49,6 +50,7 @@ pub enum App {
     Calculator(Calculator),
     Paint(Paint),
     Game(Game),
+    Breaker(crate::apps_breaker::Breaker),
     Settings(Settings),
     About,
     TaskManager(TaskManager),
@@ -69,6 +71,7 @@ impl App {
             AppKind::Calculator => App::Calculator(Calculator::new()),
             AppKind::Paint => App::Paint(Paint::new()),
             AppKind::Game => App::Game(Game::new()),
+            AppKind::Breaker => App::Breaker(crate::apps_breaker::Breaker::new()),
             AppKind::Settings => App::Settings(Settings::new()),
             AppKind::About => App::About,
             AppKind::TaskManager => App::TaskManager(TaskManager::new()),
@@ -92,7 +95,7 @@ impl App {
             App::Browser(b) => b.is_busy(),
             App::Assistant(a) => a.is_busy(),
             App::Network(_) => true,
-            App::Game(_) => true,
+            App::Game(_) | App::Breaker(_) => true,
             _ => false,
         }
     }
@@ -117,6 +120,7 @@ impl App {
             App::Calculator(k) => k.render(c),
             App::Paint(p) => p.render(c),
             App::Game(g) => g.render(c),
+            App::Breaker(g) => g.render(c),
             App::Settings(s) => s.render(c),
             App::About => about(c),
             App::TaskManager(t) => t.render(c),
@@ -132,6 +136,7 @@ impl App {
         match self {
             App::Notes(n) => n.on_key(key),
             App::Game(g) => g.on_key(key),
+            App::Breaker(g) => g.on_key(key),
             App::Calculator(k) => k.on_key(key),
             App::Files(f) => f.on_key(key),
             App::Browser(b) => b.on_key(key),
@@ -154,6 +159,7 @@ impl App {
             App::TaskManager(t) => t.on_click(x, y),
             App::Lab(l) => l.on_click(x, y),
             App::Game(g) => g.on_click(),
+            App::Breaker(g) => g.on_click(),
             _ => {}
         }
     }
@@ -379,6 +385,8 @@ struct Drop {
     y16: isize,
     speed: isize,
     water: bool,
+    /// a rare golden ember: worth five and raises a steam shield
+    gold: bool,
     wobble: u32,
 }
 
@@ -422,6 +430,8 @@ pub struct Game {
     flash: u64,
     shake: u64,
     level_at: u64,
+    /// water cannot hurt the crucible until this tick
+    shield_until: u64,
     /// background (sky, furnace glow, ground), redrawn only when the size changes
     scene: Canvas,
 }
@@ -452,6 +462,7 @@ impl Game {
             flash: 0,
             shake: 0,
             level_at: 0,
+            shield_until: 0,
             scene: Canvas::new(1, 1, Color::rgb(0, 0, 0)),
         }
     }
@@ -549,7 +560,8 @@ impl Game {
             let x = self.rand((self.w - 40) as u64) as isize + 20;
             let speed = (110 + level as isize * 22 + self.rand(70) as isize) * 256 / 1000;
             let wobble = self.rand(1000) as u32;
-            self.drops.push(Drop { x, y16: 40 * 256, speed: speed.max(1), water, wobble });
+            let gold = !water && self.rand(100) < 7;
+            self.drops.push(Drop { x, y16: 40 * 256, speed: speed.max(1), water, gold, wobble });
             self.spawn_in = 820u64.saturating_sub(level as u64 * 55).max(260) + self.rand(260);
         } else {
             self.spawn_in -= dt as u64;
@@ -557,6 +569,7 @@ impl Game {
         let rim = self.ground() - 40;
         let px = self.px;
         let mut caught_e: Vec<isize> = Vec::new();
+        let mut caught_g: Vec<isize> = Vec::new();
         let mut caught_w: Vec<isize> = Vec::new();
         let mut missed = 0u32;
         let ground = self.ground();
@@ -564,7 +577,13 @@ impl Game {
             d.y16 += d.speed * dt;
             let y = d.y16 / 256;
             if y >= rim && y <= rim + 22 && d.x >= px - 4 && d.x <= px + BUCKET_W + 4 {
-                if d.water { caught_w.push(d.x) } else { caught_e.push(d.x) }
+                if d.water {
+                    caught_w.push(d.x)
+                } else if d.gold {
+                    caught_g.push(d.x)
+                } else {
+                    caught_e.push(d.x)
+                }
                 return false;
             }
             if y >= ground {
@@ -584,7 +603,23 @@ impl Game {
             let text = if gain > 1 { alloc::format!("+{gain}  combo x{}", self.combo) } else { String::from("+1") };
             self.floaters.push(Floater { x, y: rim - 20, text, born: now, col: Color::hex(0xffd27a) });
         }
+        for x in caught_g {
+            self.combo += 1;
+            self.score += 5;
+            self.shield_until = now + 8000;
+            let cols = [Color::hex(0xfff1a8), Color::hex(0xffd23f), Color::hex(0xffffff)];
+            self.burst(x, rim, 26, &cols, 34);
+            self.floaters.push(Floater { x, y: rim - 20, text: String::from("+5  Steam shield"), born: now, col: Color::hex(0xffe066) });
+        }
+        let shielded = now < self.shield_until;
         for x in caught_w {
+            if shielded {
+                // the shield turns water into harmless steam
+                let cols = [Color::hex(0xffffff), Color::hex(0xdfe7ef)];
+                self.burst(x, rim, 12, &cols, 20);
+                self.floaters.push(Floater { x, y: rim - 20, text: String::from("Steam!"), born: now, col: Color::hex(0xe6eef5) });
+                continue;
+            }
             self.lives = self.lives.saturating_sub(1);
             self.combo = 0;
             self.flash = now;
@@ -648,6 +683,18 @@ impl Game {
         // a short shake when water hits the crucible
         let sh = if now - self.shake < 220 { ((now / 16) % 3) as isize * 4 - 4 } else { 0 };
         c.draw_canvas(&self.scene, sh, 0);
+        // stars twinkle above the forge
+        for i in 0..70u64 {
+            let sx = ((i * 7919 + 13) % self.w.max(1) as u64) as isize;
+            let sy = ((i * 104_729 + 7) % (self.h.max(2) as u64 * 5 / 10)) as isize;
+            let ph = (now / 90 + i * 37) % 40;
+            let a = if ph < 20 { ph * 9 } else { (40 - ph) * 9 } as u8;
+            c.blend(sx + sh, sy, ui::WHITE, a / 2 + 20);
+            if i % 9 == 0 {
+                c.blend(sx + sh + 1, sy, ui::WHITE, a / 3);
+                c.blend(sx + sh, sy + 1, ui::WHITE, a / 3);
+            }
+        }
         if now - self.flash < 160 {
             c.blend_rect(0, 0, c.w, c.h, Color::hex(0x2d7fd0), 60);
         }
@@ -661,6 +708,18 @@ impl Game {
                 c.stroke(x + 6, y - 4, x, y - 16, 4, Color::hex(0x3d8fe0));
                 c.disc(x, y - 2, 6, Color::hex(0x5aa8f0), 255);
                 c.disc(x - 3, y - 3, 2, Color::hex(0xdff1ff), 230);
+            } else if d.gold {
+                for t in 1..6isize {
+                    c.disc(x, y - t * 7, (8 - t) as isize, Color::hex(0xffd23f), (130 - t * 22) as u8);
+                }
+                soft_glow(c, x, y, GLOW_R + 10, Color::hex(0xffe066), 190);
+                let spin = ((now / 60 + d.wobble as u64) % 8) as isize;
+                c.disc(x, y, 9, Color::hex(0xffc914), 255);
+                c.disc(x, y, 5, Color::hex(0xfffbe0), 255);
+                // a small twinkle
+                let k = if spin < 4 { spin } else { 8 - spin } + 3;
+                c.fill_rect(x - k * 2, y, (k * 4) as usize, 1, Color::hex(0xffffff));
+                c.fill_rect(x, y - k * 2, 1, (k * 4) as usize, Color::hex(0xffffff));
             } else {
                 // a short fading trail, then the glow and the hot core
                 for t in 1..5isize {
@@ -683,6 +742,22 @@ impl Game {
         c.rrect(bx + 8, rim + 6, (BUCKET_W - 16) as usize, 12, 6, Color::hex(0xff8a2a), 255);
         c.rrect(bx + 12, rim + 7, (BUCKET_W - 24) as usize, 5, 3, Color::hex(0xffd27a), 255);
         c.rrect(bx - 4, rim - 2, (BUCKET_W + 8) as usize, 7, 3, Color::hex(0x6b727c), 255);
+        if now < self.shield_until {
+            // a shimmering dome of steam; it blinks in the last two seconds
+            let left = self.shield_until - now;
+            if left > 2000 || (now / 120) % 2 == 0 {
+                let (cx, cy) = (bx + BUCKET_W / 2, rim + 20);
+                for a in 0..64usize {
+                    let (sn, cs) = ui::circle_point(a);
+                    if cs < -0.05 {
+                        continue;
+                    }
+                    let r = 74.0 + 3.0 * ui::sin(a as f32 * 0.7 + now as f32 / 140.0);
+                    c.disc(cx + (sn * r) as isize, cy - (cs * r * 0.8) as isize, 2, Color::hex(0xbfe6ff), 170);
+                }
+                soft_glow(c, cx, cy - 30, 80, Color::hex(0x9fd8ff), 40);
+            }
+        }
 
         // sparks
         for s in &self.sparks {
@@ -735,7 +810,7 @@ impl Game {
             font::draw(c, (w - tw) / 2, self.h / 2 - 110, title, 46, Weight::Light, ui::WHITE);
             let sw = font::width(&sub, 16, Weight::Regular) as isize;
             font::draw(c, (w - sw) / 2, self.h / 2 - 36, &sub, 16, Weight::Regular, Color::hex(0xe6d6c8));
-            let hint = "Move with the mouse or the arrow keys. Five catches in a row start a combo.";
+            let hint = "Move with the mouse or the arrow keys. Golden embers give +5 and a steam shield against water.";
             let hw = font::width(hint, 13, Weight::Regular) as isize;
             font::draw(c, (w - hw) / 2, self.h / 2 - 8, hint, 13, Weight::Regular, Color::hex(0xb7a597));
             let label = if self.over { "Play again" } else { "Play" };

@@ -35,6 +35,12 @@ opt-level = 3
 [profile.dev.package.linked_list_allocator]
 opt-level = 3
 
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.fontdue]
+opt-level = 3
+
 [profile.dev.package.spin]
 opt-level = 3
 

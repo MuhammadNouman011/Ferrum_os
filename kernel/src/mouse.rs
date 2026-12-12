@@ -265,6 +265,13 @@ pub fn on_byte(byte: u8) {
     if flags & 0x20 != 0 {
         dy -= 256;
     }
+    // pointer acceleration (relative PS/2 mode only): slow hand movements stay
+    // precise, quick ones cross the Full HD screen without lifting the mouse
+    let accel = |d: i32| -> i32 {
+        let a = d.abs();
+        if a >= 8 { d * 3 } else if a >= 3 { d * 2 } else { d }
+    };
+    let (dx, dy) = (accel(dx), accel(dy));
     let x = (X.load(Ordering::Relaxed) + dx).clamp(0, LIMIT_W.load(Ordering::Relaxed) - 1);
     let y = (Y.load(Ordering::Relaxed) - dy).clamp(0, LIMIT_H.load(Ordering::Relaxed) - 1);
     X.store(x, Ordering::Relaxed);
