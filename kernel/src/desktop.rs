@@ -40,6 +40,20 @@ const DESK: [AppKind; 8] = [
     AppKind::Terminal,
     AppKind::Settings,
 ];
+/// apps always on the taskbar; any other open app is added after them
+const PINNED: [AppKind; 9] = [
+    AppKind::Files,
+    AppKind::Browser,
+    AppKind::Assistant,
+    AppKind::Games,
+    AppKind::Weather,
+    AppKind::Clock,
+    AppKind::Notes,
+    AppKind::Terminal,
+    AppKind::Settings,
+];
+/// gap before the apps that are open but not pinned
+const DOCK_GAP: isize = 14;
 const DESK_W: usize = 92;
 const DESK_H: usize = 96;
 
@@ -792,7 +806,7 @@ impl Desktop {
             if slot == 0 {
                 self.launcher_open = true;
             } else {
-                let kind = AppKind::ALL[slot - 1];
+                let kind = self.dock_apps()[slot - 1];
                 // clicking the focused app's icon minimises it, like other desktops
                 if self.focused() == Some(kind) {
                     if let Some(i) = self.top_visible() {
@@ -900,8 +914,20 @@ impl Desktop {
 
     // ---- dock geometry --------------------------------------------------------------
 
+    /// The apps on the taskbar, in order: pinned ones, then other open apps.
+    fn dock_apps(&self) -> Vec<AppKind> {
+        let mut v: Vec<AppKind> = PINNED.to_vec();
+        // in a fixed order, so icons do not jump when another window is focused
+        for k in AppKind::ALL {
+            if !v.contains(&k) && self.windows.iter().any(|w| w.kind == k) {
+                v.push(k);
+            }
+        }
+        v
+    }
+
     fn dock_slots(&self) -> usize {
-        AppKind::ALL.len() + 1 // launcher + apps
+        self.dock_apps().len() + 1 // start button + apps
     }
 
     fn dock_rect(&self) -> (isize, isize, usize, usize) {
@@ -911,9 +937,11 @@ impl Desktop {
     /// Left edge of taskbar slot `i` (slot 0 is the start button); the row is centred.
     fn dock_slot_x(&self, i: usize) -> isize {
         let n = self.dock_slots();
-        let row = n * SLOT + (n - 1) * 4 + SEARCH_W + 4;
+        let extra = n > PINNED.len() + 1;
+        let row = n * SLOT + (n - 1) * 4 + SEARCH_W + 4 + if extra { DOCK_GAP as usize } else { 0 };
         let base = (self.w as isize - row as isize) / 2;
-        if i == 0 { base } else { base + (SEARCH_W + 4) as isize + (i * (SLOT + 4)) as isize }
+        let gap = if i > PINNED.len() { DOCK_GAP } else { 0 };
+        if i == 0 { base } else { base + (SEARCH_W + 4) as isize + (i * (SLOT + 4)) as isize + gap }
     }
 
     /// The search box: (x, y, w, h).
@@ -1340,18 +1368,23 @@ impl Desktop {
         let focused = self.focused();
         let slots = self.dock_slots();
         let xs: Vec<isize> = (0..slots).map(|i| self.dock_slot_x(i)).collect();
-        let running: Vec<bool> = AppKind::ALL.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && !w.minimized)).collect();
-        let open: Vec<bool> = AppKind::ALL.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
+        let apps = self.dock_apps();
+        let running: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && !w.minimized)).collect();
+        let open: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
         let launcher = self.launcher_open;
         let s = &mut self.screen;
         // bar: acrylic-like tint over the wallpaper and a hairline on top
         s.blend_rect(dx, dy, dw, dh, Color::hex(0x16181d), 222);
         s.blend_rect(dx, dy, dw, 1, ui::WHITE, 22);
 
+        if slots > PINNED.len() + 1 {
+            let gx = xs[PINNED.len() + 1] - DOCK_GAP / 2 - 3;
+            s.blend_rect(gx, dy + 18, 1, dh - 36, ui::WHITE, 40);
+        }
         for i in 0..slots {
             let sx = xs[i];
             let hot = hover == Some(i);
-            let active = (i == 0 && launcher) || (i > 0 && focused == Some(AppKind::ALL[i - 1]) && running[i - 1]);
+            let active = (i == 0 && launcher) || (i > 0 && focused == Some(apps[i - 1]) && running[i - 1]);
             if hot || active {
                 s.rrect(sx, dy + 4, SLOT, SLOT, 6, ui::WHITE, if active { 26 } else { 16 });
             }
@@ -1359,11 +1392,11 @@ impl Desktop {
             if i == 0 {
                 draw_start_glyph(s, sx + SLOT as isize / 2, dy + 4 + SLOT as isize / 2, launcher);
             } else {
-                ui::icon(s, sx + pad, dy + 4 + pad, ICON, AppKind::ALL[i - 1].icon());
+                ui::icon(s, sx + pad, dy + 4 + pad, ICON, apps[i - 1].icon());
             }
             if i > 0 && open[i - 1] {
                 // a short pill under open apps; longer and in the accent colour when focused
-                let is_focus = focused == Some(AppKind::ALL[i - 1]) && running[i - 1];
+                let is_focus = focused == Some(apps[i - 1]) && running[i - 1];
                 let pw = if is_focus { 16 } else { 6 };
                 let col = if is_focus { ui::accent() } else { Color::hex(0x9aa0aa) };
                 s.rrect(sx + (SLOT as isize - pw) / 2, dy + dh as isize - 6, pw as usize, 3, 1, col, 255);
@@ -1384,17 +1417,21 @@ impl Desktop {
             font::draw(s, qx + 42, qy + 10, "Search", 15, Weight::Regular, ui::MUTED);
         }
 
-        // left: scheduler policy and load
-        let sched = task::with(|t| match t.policy {
-            task::Policy::RoundRobin => "Round Robin",
-            task::Policy::Priority => "Priority",
-        });
+        // left: CPU and memory as two small meters
         let busy = task::with(|t| cpu_busy_permille(t)) / 10;
         let st = memory::stats();
         let ram = st.used_frames * 100 / st.usable_frames.max(1);
         let ty = dy + (dh as isize - 36) / 2;
-        font::draw(s, 20, ty, sched, 13, Weight::Semibold, ui::WHITE);
-        font::draw(s, 20, ty + 18, &alloc::format!("CPU {busy}%   Memory {ram}%"), 12, Weight::Regular, ui::MUTED);
+        for (row, (name, pct)) in [("CPU", busy as usize), ("Memory", ram as usize)].into_iter().enumerate() {
+            let y = ty + row as isize * 19;
+            font::draw(s, 20, y, name, 12, Weight::Regular, ui::MUTED);
+            let (bx, bw) = (82isize, 88usize);
+            s.rrect(bx, y + 6, bw, 5, 2, ui::WHITE, 30);
+            let fill = (bw * pct.min(100) / 100).max(5);
+            let col = if pct >= 85 { Color::hex(0xf28b82) } else if row == 0 { ui::accent() } else { Color::hex(0x8ab4f8) };
+            s.rrect(bx, y + 6, fill, 5, 2, col, 255);
+            font::draw(s, bx + bw as isize + 10, y, &alloc::format!("{pct}%"), 12, Weight::Semibold, ui::WHITE);
+        }
 
         // right: network, firewall, clock
         let (hh, mm, _) = time::rtc_time();
@@ -1427,7 +1464,7 @@ impl Desktop {
 
         // tooltip above the hovered icon
         if let Some(hv) = hover {
-            let label = if hv == 0 { "Start" } else { AppKind::ALL[hv - 1].title() };
+            let label = if hv == 0 { "Start" } else { apps[hv - 1].title() };
             let tw = font::width(label, 13, Weight::Regular) + 22;
             let tx = xs[hv] + SLOT as isize / 2 - tw as isize / 2;
             let tty = dy - 40;

@@ -1615,13 +1615,10 @@ impl SecurityCenter {
         SecurityCenter { note: String::new() }
     }
 
+    /// The three actions, stacked on the right of the header.
     fn btn_rects(w: usize) -> [(isize, isize, usize, &'static str); 3] {
-        let bw = (w.saturating_sub(64)) / 3;
-        [
-            (16, 196, bw, "firewall"),
-            (16 + bw as isize + 16, 196, bw, "lock"),
-            (16 + 2 * (bw as isize + 16), 196, bw, "clear"),
-        ]
+        let x = w as isize - 16 - 200;
+        [(x, 28, 200, "firewall"), (x, 70, 200, "lock"), (x, 112, 200, "clear")]
     }
 
     pub fn on_click(&mut self, x: isize, y: isize, w: usize) {
@@ -1651,26 +1648,28 @@ impl SecurityCenter {
         let (w, h) = (c.w, c.h);
         c.fill(BG);
         let (score, checks) = security::audit();
-        // score ring
-        c.vline_gradient(0, 0, w, 180, Color::hex(0x0f2a22), BG);
         let col = if score >= 80 { GOOD } else if score >= 50 { WARN } else { BAD };
-        ui::ring(c, 80, 92, 56, 10, score as usize, col, Color::hex(0x24303a));
-        ui::centered(c, 24, 112, 74, &alloc::format!("{score}"), FontSize::Large, true, ui::WHITE);
-        ui::centered(c, 24, 112, 108, "score", SMALL, false, MUTED);
-        c.text(160, 26, "Security Center", MED, true, ui::WHITE);
-        let verdict = if score >= 80 { "You are well protected." } else if score >= 50 { "Some protections are off." } else { "Your system is at risk." };
-        c.text(160, 58, verdict, SMALL, true, col);
         let fw = security::FIREWALL.lock();
-        let (on, rules, blocked, passed) = (fw.enabled, fw.rules.clone(), fw.blocked, fw.passed);
+        let (on, rules, blocked, passed) = (fw.enabled, fw.rules.len(), fw.blocked, fw.passed);
         drop(fw);
-        let stats = [
-            alloc::format!("Firewall: {}   {} rules   {} packets blocked   {} passed", if on { "ON" } else { "OFF" }, rules.len(), blocked, passed),
-            alloc::format!("Intrusion detection: {} finding(s)   Audit log: {} events", security::IDS_FINDINGS.load(Ordering::Relaxed), security::EVENTS.load(Ordering::Relaxed)),
-            alloc::format!("Lock password: {}   Failed logins: {}", if security::has_password() { "set" } else { "not set" }, security::failed_logins()),
-            String::from("Crypto: SHA-256, HMAC, ChaCha20 (all written from scratch)"),
-        ];
-        for (i, s) in stats.iter().enumerate() {
-            c.text(160, 88 + i as isize * 20, s, SMALL, false, TEXT);
+
+        // header: score ring and one plain sentence about it
+        let tint = if score >= 80 { 0x0f2a22 } else if score >= 50 { 0x2a250f } else { 0x2a1215 };
+        c.vline_gradient(0, 0, w, 170, Color::hex(tint), BG);
+        ui::ring(c, 84, 86, 58, 9, score as usize, col, Color::hex(0x2a303a));
+        font::centered(c, 26, 116, 62, &alloc::format!("{score}"), 34, Weight::Semibold, ui::WHITE);
+        font::centered(c, 26, 116, 104, "out of 100", 12, Weight::Regular, MUTED);
+        let verdict = if score >= 80 { "You are well protected" } else if score >= 50 { "Some protections are off" } else { "Your system is at risk" };
+        font::draw(c, 168, 44, verdict, 26, Weight::Semibold, ui::WHITE);
+        let failed = checks.iter().filter(|(ok, _)| !ok).count();
+        let sub = match failed {
+            0 => String::from("Every check passed."),
+            1 => String::from("1 check needs your attention."),
+            n => alloc::format!("{n} checks need your attention."),
+        };
+        font::draw(c, 168, 84, &sub, 15, Weight::Regular, if failed == 0 { GOOD } else { WARN });
+        if !self.note.is_empty() {
+            font::draw(c, 168, 112, &self.note, 13, Weight::Regular, ui::accent());
         }
         for (bx, by, bw, id) in Self::btn_rects(w) {
             let label = match id {
@@ -1678,55 +1677,74 @@ impl SecurityCenter {
                 "lock" => "Lock the screen",
                 _ => "Clear firewall rules",
             };
-            let bg = if id == "firewall" && !on { BAD } else { Color::hex(0x252a36) };
-            ui::button(c, bx, by, bw, 36, label, bg, ui::WHITE);
+            let bg = if id == "firewall" && !on { BAD } else { Color::hex(0x2a2f3a) };
+            ui::button(c, bx, by, bw, 34, label, bg, ui::WHITE);
         }
 
-        // checks (left) and log (right)
-        let col_w = (w - 48) / 2;
-        let y0 = 252isize;
-        c.text(16, y0, "CHECKS", SMALL, true, MUTED);
-        for (i, (ok, text)) in checks.iter().enumerate() {
-            let y = y0 + 24 + i as isize * 22;
-            if y > h as isize - 30 {
-                break;
-            }
-            c.disc(24, y + 8, 6, if *ok { GOOD } else { BAD }, 255);
-            let max = (col_w - 30) / cw();
-            let t: String = text.chars().take(max).collect();
-            c.text(38, y, &t, SMALL, false, if *ok { TEXT } else { Color::hex(0xfecaca) });
+        // four tiles with the facts behind the score
+        let ids = security::IDS_FINDINGS.load(Ordering::Relaxed);
+        let pw = security::has_password();
+        let tiles: [(&str, String, Color, String); 4] = [
+            ("Firewall", String::from(if on { "On" } else { "Off" }), if on { GOOD } else { BAD }, alloc::format!("{blocked} blocked, {passed} passed")),
+            ("Intrusion detection", alloc::format!("{ids} found"), if ids == 0 { GOOD } else { BAD }, String::from("Watches processes and packets")),
+            ("Lock screen", String::from(if pw { "Password set" } else { "No password" }), if pw { GOOD } else { WARN }, alloc::format!("{} failed sign-ins", security::failed_logins())),
+            ("Firewall rules", alloc::format!("{rules}"), ui::WHITE, { let n = security::EVENTS.load(Ordering::Relaxed); alloc::format!("{n} {} in the log", if n == 1 { "event" } else { "events" }) }),
+        ];
+        let tw = (w - 32 - 3 * 12) / 4;
+        for (i, (label, value, vcol, detail)) in tiles.iter().enumerate() {
+            let x = 16 + i as isize * (tw as isize + 12);
+            c.rrect(x, 182, tw, 92, 10, PANEL, 255);
+            font::draw(c, x + 16, 196, label, 13, Weight::Regular, MUTED);
+            font::draw(c, x + 16, 218, &font::fit(value, 20, Weight::Semibold, tw - 32), 20, Weight::Semibold, *vcol);
+            font::draw(c, x + 16, 248, &font::fit(detail, 12, Weight::Regular, tw - 32), 12, Weight::Regular, MUTED);
         }
-        let lx = 32 + col_w as isize;
-        c.text(lx, y0, "AUDIT LOG (newest first)", SMALL, true, MUTED);
-        let max = (col_w - 8) / cw();
-        for (i, e) in security::recent(16).iter().enumerate() {
-            let y = y0 + 24 + i as isize * 20;
-            if y > h as isize - 40 {
+
+        // checks on the left, the audit log on the right
+        let top = 290isize;
+        let ph = (h as isize - top - 16).max(60) as usize;
+        let lw = (w - 44) * 11 / 20;
+        let rw = w - 44 - lw;
+        let rx = 28 + lw as isize;
+        c.rrect(16, top, lw, ph, 10, PANEL, 255);
+        c.rrect(rx, top, rw, ph, 10, PANEL, 255);
+        font::draw(c, 32, top + 14, "Checks", 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, rx + 16, top + 14, "Activity", 15, Weight::Semibold, ui::WHITE);
+        for (i, (ok, text)) in checks.iter().enumerate() {
+            let y = top + 48 + i as isize * 28;
+            if y > top + ph as isize - 24 {
                 break;
             }
-            let s = e.ms / 1000;
-            let col = match e.level {
-                security::Level::Info => MUTED,
+            let (cx, cy) = (40, y + 9);
+            if *ok {
+                c.disc(cx, cy, 8, GOOD, 50);
+                c.stroke(cx - 4, cy, cx - 1, cy + 3, 2, GOOD);
+                c.stroke(cx - 1, cy + 3, cx + 4, cy - 3, 2, GOOD);
+            } else {
+                c.disc(cx, cy, 8, BAD, 60);
+                c.fill_rect(cx - 1, cy - 5, 2, 6, BAD);
+                c.fill_rect(cx - 1, cy + 3, 2, 2, BAD);
+            }
+            let t = font::fit(text, 13, Weight::Regular, lw - 72);
+            font::draw(c, 58, y, &t, 13, Weight::Regular, if *ok { TEXT } else { Color::hex(0xfecaca) });
+        }
+        let events = security::recent(16);
+        if events.is_empty() {
+            font::draw(c, rx + 16, top + 48, "Nothing has happened yet.", 13, Weight::Regular, MUTED);
+        }
+        for (i, e) in events.iter().enumerate() {
+            let y = top + 48 + i as isize * 24;
+            if y > top + ph as isize - 22 {
+                break;
+            }
+            let secs = e.ms / 1000;
+            let tcol = match e.level {
+                security::Level::Info => TEXT,
                 security::Level::Warn => WARN,
                 security::Level::Alert => BAD,
             };
-            let line = alloc::format!("{:>3}:{:02} {}", s / 60, s % 60, e.text);
-            let t: String = line.chars().take(max).collect();
-            c.text(lx, y, &t, SMALL, false, col);
-        }
-        if !rules.is_empty() {
-            let mut r = String::from("Rules: ");
-            for rule in rules.iter().take(6) {
-                match rule {
-                    security::Rule::BlockIp(ip) => r.push_str(&alloc::format!("block {}.{}.{}.{}  ", ip[0], ip[1], ip[2], ip[3])),
-                    security::Rule::BlockPort(p) => r.push_str(&alloc::format!("block port {p}  ")),
-                }
-            }
-            c.text(16, h as isize - 52, &r, SMALL, false, WARN);
-        }
-        if !self.note.is_empty() {
-            c.rrect(16, h as isize - 32, w - 32, 24, 8, ui::accent(), 40);
-            c.text(26, h as isize - 28, &self.note, SMALL, false, ui::WHITE);
+            font::draw(c, rx + 16, y, &alloc::format!("{}:{:02}", secs / 60, secs % 60), 12, Weight::Regular, MUTED);
+            let t = font::fit(&e.text, 13, Weight::Regular, rw - 80);
+            font::draw(c, rx + 64, y, &t, 13, Weight::Regular, tcol);
         }
     }
 }
@@ -1734,6 +1752,9 @@ impl SecurityCenter {
 // ======================================================================================
 // Network
 // ======================================================================================
+
+/// top of the row of test buttons in the Network app
+const NET_BTN_Y: isize = 314;
 
 pub struct NetworkApp {
     samples: Vec<u8>,
@@ -1766,7 +1787,7 @@ impl NetworkApp {
             return;
         }
         for (bx, bw, label) in Self::btns(w) {
-            if ui::inside(x, y, bx, 228, bw, 34) {
+            if ui::inside(x, y, bx, NET_BTN_Y, bw, 34) {
                 self.output.clear();
                 self.output.push(alloc::format!("{label} ..."));
                 let which = label;
@@ -1836,55 +1857,73 @@ impl NetworkApp {
         let (w, h) = (c.w, c.h);
         c.fill(BG);
         let up = net::UP.load(Ordering::Relaxed);
-        c.vline_gradient(0, 0, w, 120, Color::hex(0x2a1f0a), BG);
-        ui::icon(c, 16, 16, 48, ui::Icon::Network);
-        c.text(80, 16, if up { "Connected" } else { "No network" }, MED, true, if up { GOOD } else { BAD });
+        let (good, bad) = (GOOD, BAD);
+        c.vline_gradient(0, 0, w, 110, Color::hex(if up { 0x10261c } else { 0x2a1215 }), BG);
+        ui::icon(c, 20, 22, 52, ui::Icon::Network);
+        font::draw(c, 88, 22, if up { "Network connected" } else { "No network" }, 24, Weight::Semibold, ui::WHITE);
         let mac = net::mac().map(|m| alloc::format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])).unwrap_or_else(|| String::from("-"));
-        c.text(80, 46, &alloc::format!("{}   MAC {mac}", net::nic_name()), SMALL, false, MUTED);
-        let rows = [
-            ("IP address", String::from(if up { "10.0.2.15 / 24" } else { "-" })),
-            ("Gateway", String::from(if up { "10.0.2.2 (QEMU NAT router)" } else { "-" })),
-            ("DNS", String::from(if up { "10.0.2.3" } else { "-" })),
-            (
-                "Traffic",
-                alloc::format!(
-                    "{} packets in ({} KB), {} out ({} KB)",
-                    net::RX_PACKETS.load(Ordering::Relaxed),
-                    net::RX_BYTES.load(Ordering::Relaxed) / 1024,
-                    net::TX_PACKETS.load(Ordering::Relaxed),
-                    net::TX_BYTES.load(Ordering::Relaxed) / 1024
-                ),
-            ),
+        font::draw(c, 88, 58, &alloc::format!("{}, MAC {mac}", net::nic_name()), 13, Weight::Regular, MUTED);
+        c.disc(w as isize - 34, 40, 6, if up { good } else { bad }, 255);
+
+        // addresses
+        let tiles = [
+            ("IP address", if up { "10.0.2.15 / 24" } else { "-" }),
+            ("Gateway", if up { "10.0.2.2" } else { "-" }),
+            ("DNS server", if up { "10.0.2.3" } else { "-" }),
         ];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let y = 82 + i as isize * 22;
-            c.text(16, y, k, SMALL, true, MUTED);
-            c.text(140, y, v, SMALL, false, TEXT);
+        let tw = (w - 32 - 2 * 12) / 3;
+        for (i, (k, v)) in tiles.iter().enumerate() {
+            let x = 16 + i as isize * (tw as isize + 12);
+            c.rrect(x, 104, tw, 70, 10, PANEL, 255);
+            font::draw(c, x + 16, 116, k, 13, Weight::Regular, MUTED);
+            font::draw(c, x + 16, 138, v, 18, Weight::Semibold, ui::WHITE);
         }
-        c.text(16, 178, "LIVE TRAFFIC", SMALL, true, MUTED);
-        ui::area_chart(c, 140, 172, w - 156, 44, &self.samples, 120, ui::accent());
+
+        // live traffic
+        c.rrect(16, 186, w - 32, 114, 10, PANEL, 255);
+        font::draw(c, 32, 198, "Traffic", 15, Weight::Semibold, ui::WHITE);
+        let traffic = alloc::format!(
+            "{} packets in ({} KB), {} out ({} KB)",
+            net::RX_PACKETS.load(Ordering::Relaxed),
+            net::RX_BYTES.load(Ordering::Relaxed) / 1024,
+            net::TX_PACKETS.load(Ordering::Relaxed),
+            net::TX_BYTES.load(Ordering::Relaxed) / 1024
+        );
+        let tx = w as isize - 32 - font::width(&traffic, 12, Weight::Regular) as isize;
+        font::draw(c, tx, 200, &traffic, 12, Weight::Regular, MUTED);
+        ui::area_chart(c, 32, 228, w - 64, 60, &self.samples, 120, ui::accent());
+
         for (bx, bw, label) in Self::btns(w) {
             let busy = self.job.is_some();
-            ui::button(c, bx, 228, bw, 34, label, if busy { Color::hex(0x20242e) } else { Color::hex(0x252a36) }, ui::WHITE);
+            ui::button(c, bx, NET_BTN_Y, bw, 34, label, if busy { Color::hex(0x20242e) } else { Color::hex(0x2a2f3a) }, ui::WHITE);
         }
-        let mut y = 276isize;
+        let mut y = NET_BTN_Y + 46;
         for l in &self.output {
-            c.text(16, y, l, SMALL, false, if l.contains("fail") || l.contains("not") { WARN } else { GOOD });
+            let bad_line = l.contains("fail") || l.contains("not");
+            font::draw(c, 20, y, &font::fit(l, 13, Weight::Regular, w - 40), 13, Weight::Regular, if bad_line { WARN } else { GOOD });
             y += 20;
         }
-        y += 8;
-        c.text(16, y, "PCI DEVICES (found by scanning the PCI bus)", SMALL, true, MUTED);
-        y += 22;
+
+        // devices found on the PCI bus
+        let top = y + 8;
+        let ph = (h as isize - top - 16).max(0) as usize;
+        if ph < 60 {
+            return;
+        }
+        c.rrect(16, top, w - 32, ph, 10, PANEL, 255);
+        font::draw(c, 32, top + 14, "Devices on the PCI bus", 15, Weight::Semibold, ui::WHITE);
+        let mut ry = top + 46;
         for d in &self.pci {
-            if y > h as isize - 20 {
+            if ry > top + ph as isize - 22 {
                 break;
             }
-            let line = alloc::format!(
-                "{:02x}:{:02x}.{}  {:04x}:{:04x}  {} {}",
-                d.bus, d.dev, d.func, d.vendor, d.device, d.vendor_name(), d.kind()
-            );
-            c.text(16, y, &line, SMALL, false, if d.class == 2 { ui::accent() } else { TEXT });
-            y += 20;
+            let nic = d.class == 2;
+            font::draw(c, 32, ry, &alloc::format!("{:02x}:{:02x}.{}", d.bus, d.dev, d.func), 12, Weight::Regular, MUTED);
+            let name = alloc::format!("{} {}", d.vendor_name(), d.kind());
+            font::draw(c, 110, ry, &font::fit(&name, 13, Weight::Regular, w - 260), 13, if nic { Weight::Semibold } else { Weight::Regular }, if nic { ui::accent() } else { TEXT });
+            let ids = alloc::format!("{:04x}:{:04x}", d.vendor, d.device);
+            font::draw(c, w as isize - 32 - font::width(&ids, 12, Weight::Regular) as isize, ry, &ids, 12, Weight::Regular, MUTED);
+            ry += 24;
         }
     }
 }
