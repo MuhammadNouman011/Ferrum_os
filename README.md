@@ -38,20 +38,23 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 ## Screenshots
 
-| | |
+| ![Games](docs/screenshots/games.png) | ![Comet Run](docs/screenshots/comet.png) |
 |---|---|
+| **Games**: six games in one app | **Comet Run**, a space shooter |
+| ![Weather](docs/screenshots/weather.png) | ![Clock](docs/screenshots/clock.png) |
+| **Weather** with a 7-day forecast | **Clock** with stopwatch and timer |
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
-| **Ferrum Browser** showing a full web page | **Ferrum AI** diagnosing the system |
+| **Ferrum Browser** showing a full web page | **Ferrum AI** explaining an OS topic |
+| ![Settings](docs/screenshots/settings.png) | ![Start menu](docs/screenshots/start.png) |
+| **Settings** with eight backgrounds | **Start menu** with app search |
 | ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Terminal](docs/screenshots/terminal.png) | ![Network](docs/screenshots/network.png) |
 | **Shell** with 70+ commands | **Network** app: driver, traffic, PCI devices |
 | ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
 | **Boot animation** | **Lock screen** |
-| ![Start menu](docs/screenshots/start.png) | ![Ember Catch](docs/screenshots/game.png) |
-| **Start menu** with app search | **Ember Catch** game |
-| ![Forge Breaker](docs/screenshots/breaker.png) | ![Wikipedia](docs/screenshots/browser-wiki.png) |
-| **Forge Breaker** game | Search and articles through Wikipedia |
+| ![Forge Breaker](docs/screenshots/breaker.png) | |
+| **Forge Breaker** brick-breaker | |
 
 ## Quick start (Windows)
 

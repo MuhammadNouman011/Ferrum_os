@@ -60,6 +60,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
 });
 
 pub fn init() {
+    START_US.store(crate::time::uptime_us().max(1), Ordering::Relaxed);
     IDT.load();
     // SAFETY: standard PIC remap; vectors 32..47 are reserved for them in our IDT.
     unsafe {
@@ -88,9 +89,20 @@ pub fn end_of_interrupt(irq: Irq) {
     unsafe { PICS.lock().notify_end_of_interrupt(irq as u8) }
 }
 
-/// Milliseconds since interrupts were enabled.
+/// TSC time (in microseconds) when `init` ran; 0 until then.
+static START_US: AtomicU64 = AtomicU64::new(0);
+
+/// Milliseconds since interrupts were set up.
+///
+/// Read from the TSC, not by counting timer interrupts: a virtual machine can
+/// drop timer interrupts when the host is busy, and then a count runs slow
+/// (about 30% slow under QEMU), so timers and the stopwatch fell behind.
 pub fn ticks() -> u64 {
-    TICKS.load(Ordering::Relaxed)
+    let start = START_US.load(Ordering::Relaxed);
+    if start == 0 {
+        return TICKS.load(Ordering::Relaxed);
+    }
+    crate::time::uptime_us().saturating_sub(start) / 1000
 }
 
 // ---- timer (assembly entry, Rust body) -----------------------------------
