@@ -28,9 +28,11 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
-- **A desktop in Full HD:** anti-aliased IBM Plex Sans text and icons, desktop shortcuts (double-click to open), a Windows-style taskbar with a search box and a start menu, compositing window manager, right-click menu, notifications, three themes and 15 apps
-- **Ember Catch:** an arcade game with particles, combos, levels, golden embers and a steam shield, steered with the mouse
-- **Forge Breaker:** a brick-breaker with glowing ingots, steel bricks, power-ups (wide paddle, triple ball, extra life) and a new wall pattern every level
+- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, Fluent-style colour icons, desktop shortcuts (double-click to open), a Windows-style taskbar with a search box and a start menu, a compositing window manager, windows that snap to half the screen, right-click menu, notifications and 17 apps. The desktop starts clean; the terminal opens when you ask for it
+- **Eight backgrounds:** five scenic wallpapers (Dunes, Mountain lake, Northern lights, Lavender, Silk) and three painted themes (Ember, Ocean, Aurora), switched in Settings or from the right-click menu
+- **Games:** one app with six games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable) and Memory Match
+- **Clock:** an analog clock with a month calendar, a stopwatch with laps and a timer that rings even when the app is closed
+- **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
@@ -244,7 +246,10 @@ kernel/src/
   ai.rs            Ferrum AI
   html.rs          HTML parser and layout engine
   desktop.rs       window manager
-  apps*.rs         desktop apps
+  apps*.rs         desktop apps (apps_games, apps_arcade: Games; apps_daily: Clock, Weather)
+  ui.rs            themes, wallpapers, icons, drawing helpers
+kernel/art/        icon atlas and wallpapers (see LICENSE-icons.txt)
+tools/             scripts that make the icon atlas and wallpapers
   shell.rs         command shell
   labsim.rs        OS algorithm simulators
 src/main.rs        host-side launcher (builds images, starts QEMU)
@@ -279,4 +284,7 @@ Ferrum.bat         Windows launcher
 - [smoltcp](https://github.com/smoltcp-rs/smoltcp) for TCP/IP
 - [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for the terminal font
 - [fontdue](https://github.com/mooman219/fontdue) and [IBM Plex Sans](https://github.com/IBM/plex) (SIL Open Font License) for UI text
+- [zune-jpeg](https://github.com/etemesi254/zune-image) to decode the wallpapers
+- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) and [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT) for the icons
+- [Open-Meteo](https://open-meteo.com/) for weather data
 - [QEMU](https://www.qemu.org/) for emulation
