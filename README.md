@@ -51,6 +51,12 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | ![Games](docs/screenshots/games.png) | ![Comet Run](docs/screenshots/comet.png) |
 |---|---|
 | **Games**: ten games in one app | **Comet Run**, a space shooter |
+| ![Chess](docs/screenshots/chess.png) | ![Music](docs/screenshots/music.png) |
+| **Chess** against a computer with three levels | **Music** playing through the AC97 driver |
+| ![Chat](docs/screenshots/chat.png) | ![Light mode](docs/screenshots/light.png) |
+| **Chat** between Ferrums and a browser | **Light mode** with Quick settings |
+| ![Files](docs/screenshots/files.png) | ![Terminal](docs/screenshots/terminal.png) |
+| **Files** with previews and storage | **Shell** with 70+ commands |
 | ![Weather](docs/screenshots/weather.png) | ![Clock](docs/screenshots/clock.png) |
 | **Weather** with a 7-day forecast | **Clock** with stopwatch and timer |
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
@@ -59,12 +65,10 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | **Settings** with eight backgrounds | **Start menu** with app search |
 | ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
-| ![Terminal](docs/screenshots/terminal.png) | ![Network](docs/screenshots/network.png) |
-| **Shell** with 70+ commands | **Network** app: driver, traffic, PCI devices |
 | ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
 | **Boot animation** | **Lock screen** |
-| ![Forge Breaker](docs/screenshots/breaker.png) | |
-| **Forge Breaker** brick-breaker | |
+| ![Forge Breaker](docs/screenshots/breaker.png) | ![Network](docs/screenshots/network.png) |
+| **Forge Breaker** brick-breaker | **Network** app: driver, traffic, PCI devices |
 
 ## Quick start (Windows)
 
