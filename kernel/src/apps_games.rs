@@ -14,6 +14,7 @@ use core::sync::atomic::Ordering;
 use crate::apps::{soft_glow, Game as Ember};
 use crate::apps_arcade::{rock, Comet, Snake};
 use crate::apps_breaker::Breaker;
+use crate::apps_puzzle::{Merge, Mine, Sudoku};
 use crate::canvas::Canvas;
 use crate::font::{self, Weight};
 use crate::gfx::Color;
@@ -77,28 +78,37 @@ enum Play {
     Comet(Comet),
     Xo(Xo),
     Memory(Memory),
+    Merge(Merge),
+    Sudoku(Sudoku),
+    Mine(Mine),
 }
 
 struct Info {
     name: &'static str,
     about: &'static str,
-    icon: Icon,
+    /// None = the card draws its own picture
+    icon: Option<Icon>,
     /// card art: sky colour, ground colour
     top: u32,
     bottom: u32,
 }
 
-const INFO: [Info; 6] = [
-    Info { name: "Ember Catch", about: "Catch falling embers, dodge the water", icon: Icon::Ember, top: 0x3a1430, bottom: 0xb4451f },
-    Info { name: "Forge Breaker", about: "Bounce the ball and break every ingot", icon: Icon::Brick, top: 0x2b1a5e, bottom: 0x7444c9 },
-    Info { name: "Serpent", about: "Eat, grow, and keep off your own tail", icon: Icon::Snake, top: 0x0c4a45, bottom: 0x6fbf73 },
-    Info { name: "Comet Run", about: "Fly through the asteroid field", icon: Icon::Rocket, top: 0x0a1238, bottom: 0x3567c8 },
-    Info { name: "Tic-tac-toe", about: "Three in a row against the computer", icon: Icon::Xo, top: 0x1d2a44, bottom: 0x4c6f9c },
-    Info { name: "Memory Match", about: "Find the twelve pairs in few moves", icon: Icon::Cards, top: 0x6a2358, bottom: 0xf08a6b },
+pub const COUNT: usize = 9;
+
+const INFO: [Info; COUNT] = [
+    Info { name: "Ember Catch", about: "Catch falling embers, dodge the water", icon: Some(Icon::Ember), top: 0x3a1430, bottom: 0xb4451f },
+    Info { name: "Forge Breaker", about: "Bounce the ball and break every ingot", icon: Some(Icon::Brick), top: 0x2b1a5e, bottom: 0x7444c9 },
+    Info { name: "Serpent", about: "Eat, grow, and keep off your own tail", icon: Some(Icon::Snake), top: 0x0c4a45, bottom: 0x6fbf73 },
+    Info { name: "Comet Run", about: "Fly through the asteroid field", icon: Some(Icon::Rocket), top: 0x0a1238, bottom: 0x3567c8 },
+    Info { name: "Tic-tac-toe", about: "Three in a row against the computer", icon: Some(Icon::Xo), top: 0x1d2a44, bottom: 0x4c6f9c },
+    Info { name: "Memory Match", about: "Find the twelve pairs in few moves", icon: Some(Icon::Cards), top: 0x6a2358, bottom: 0xf08a6b },
+    Info { name: "Ingot Merge", about: "Slide and join tiles until one glows white", icon: None, top: 0x2a1c1c, bottom: 0x8a3a1c },
+    Info { name: "Sudoku", about: "Fill the grid: 1 to 9 in every row, column and box", icon: None, top: 0x123038, bottom: 0x2f6a66 },
+    Info { name: "Deep Mine", about: "Open every safe cell; the numbers are your guide", icon: None, top: 0x231a14, bottom: 0x6e5c4e },
 ];
 
 pub struct Games {
-    games: [Option<Play>; 6],
+    games: [Option<Play>; COUNT],
     active: Option<usize>,
     stage: Canvas,
     /// size of the window when it was last drawn
@@ -109,11 +119,11 @@ pub struct Games {
 impl Games {
     pub fn new() -> Self {
         Games {
-            games: [const { None }; 6],
+            games: [const { None }; COUNT],
             active: None,
             stage: Canvas::new(1, 1, Color::rgb(0, 0, 0)),
-            w: 980,
-            h: 700,
+            w: 1080,
+            h: 820,
         }
     }
 
@@ -128,7 +138,10 @@ impl Games {
             2 => Play::Snake(Snake::new()),
             3 => Play::Comet(Comet::new()),
             4 => Play::Xo(Xo::new()),
-            _ => Play::Memory(Memory::new()),
+            5 => Play::Memory(Memory::new()),
+            6 => Play::Merge(Merge::new()),
+            7 => Play::Sudoku(Sudoku::new()),
+            _ => Play::Mine(Mine::new()),
         });
         self.active = Some(i);
     }
@@ -136,13 +149,13 @@ impl Games {
     fn card(&self, i: usize) -> (isize, isize, usize, usize) {
         let (pad, gap, top) = (32usize, 20usize, 92usize);
         let w = (self.w.saturating_sub(2 * pad + 2 * gap) / 3).max(120);
-        let h = (self.h.saturating_sub(top + pad + gap) / 2).clamp(160, 420);
+        let h = (self.h.saturating_sub(top + pad + 2 * gap) / 3).clamp(130, 300);
         ((pad + (i % 3) * (w + gap)) as isize, (top + (i / 3) * (h + gap)) as isize, w, h)
     }
 
     pub fn on_key(&mut self, key: Key) {
         let Some(i) = self.active else {
-            if let Key::Char(d @ '1'..='6') = key {
+            if let Key::Char(d @ '1'..='9') = key {
                 self.start(d as usize - '1' as usize);
             }
             return;
@@ -157,13 +170,16 @@ impl Games {
             Some(Play::Snake(g)) => g.on_key(key),
             Some(Play::Comet(g)) => g.on_key(key),
             Some(Play::Memory(g)) if key == Key::Enter => g.enter(),
+            Some(Play::Merge(g)) => g.on_key(key),
+            Some(Play::Sudoku(g)) => g.on_key(key),
+            Some(Play::Mine(g)) => g.on_key(key),
             _ => {}
         }
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
         let Some(i) = self.active else {
-            if let Some(k) = (0..6).find(|&k| {
+            if let Some(k) = (0..COUNT).find(|&k| {
                 let (cx, cy, cw, ch) = self.card(k);
                 ui::inside(x, y, cx, cy, cw, ch)
             }) {
@@ -185,6 +201,9 @@ impl Games {
             Some(Play::Comet(g)) => g.begin(),
             Some(Play::Xo(g)) => g.on_click(x, y),
             Some(Play::Memory(g)) => g.on_click(x, y),
+            Some(Play::Merge(g)) => g.on_click(x, y, self.w),
+            Some(Play::Sudoku(g)) => g.on_click(x, y),
+            Some(Play::Mine(g)) => g.on_click(x, y),
             None => {}
         }
     }
@@ -219,6 +238,9 @@ impl Games {
             Some(Play::Comet(g)) => g.render(s),
             Some(Play::Xo(g)) => g.render(s),
             Some(Play::Memory(g)) => g.render(s),
+            Some(Play::Merge(g)) => g.render(s),
+            Some(Play::Sudoku(g)) => g.render(s),
+            Some(Play::Mine(g)) => g.render(s),
             None => {}
         }
         ui::PTR_X.store(mx, Ordering::Relaxed);
@@ -244,6 +266,9 @@ impl Games {
             Play::Comet(g) => g.best,
             Play::Xo(g) => return Some(format!("You {}   Computer {}", g.wins[0], g.wins[1])),
             Play::Memory(g) => return g.best.map(|b| format!("Best {b} moves")),
+            Play::Merge(g) => g.best,
+            Play::Sudoku(g) => return (g.solved > 0).then(|| format!("Solved {}", g.solved)),
+            Play::Mine(g) => return g.best.map(|t| format!("Best {}:{:02}", t / 60000, t / 1000 % 60)),
         };
         (best > 0).then(|| format!("Best {best}"))
     }
@@ -325,6 +350,52 @@ fn paint_card(c: &mut Canvas, i: usize, g: &Info, w: usize, h: usize) {
                 ui::capsule16(c, cx - 100 * 16, cy + d * 3 / 4, cx + 100 * 16, cy + d * 3 / 4, 64, ui::WHITE, 44);
             }
         }
+        6 => {
+            let s = (hi * 30 / 100).max(20);
+            for (k, (v, col)) in [("2", 0x7b6f63u32), ("8", 0xc8622a), ("64", 0xf5a03a), ("2048", 0xfffbe0)].into_iter().enumerate() {
+                let x = wi / 2 - 2 * (s + 8) + k as isize * (s + 8) + 4;
+                let y = hi / 2 - s / 2 + if k % 2 == 0 { -8 } else { 8 };
+                c.rrect(x, y, s as usize, s as usize, 8, Color::hex(col), 255);
+                let fs = if v.len() > 2 { s * 26 / 100 } else { s * 45 / 100 } as u16;
+                let ink = if k == 3 { Color::hex(0x3a1c0c) } else { ui::WHITE };
+                font::centered(c, x, s as usize, y + (s - fs as isize * 5 / 4) / 2, v, fs, Weight::Semibold, ink);
+            }
+            return;
+        }
+        7 => {
+            let cell = (hi * 70 / 100 / 9).max(6);
+            let (ox, oy) = (wi / 2 - cell * 9 / 2, hi / 2 - cell * 9 / 2);
+            c.rrect(ox - 3, oy - 3, (cell * 9 + 6) as usize, (cell * 9 + 6) as usize, 6, Color::hex(0xf4f1ea), 255);
+            for k in 0..=9isize {
+                let t = if k % 3 == 0 { 2 } else { 1 };
+                c.fill_rect(ox + k * cell, oy, t, (cell * 9) as usize, Color::hex(if k % 3 == 0 { 0x24323a } else { 0xb9c2c7 }));
+                c.fill_rect(ox, oy + k * cell, (cell * 9) as usize, t, Color::hex(if k % 3 == 0 { 0x24323a } else { 0xb9c2c7 }));
+            }
+            let fs = (cell * 60 / 100).max(8) as u16;
+            for (i, d) in [0usize, 4, 7, 11, 13, 20, 24, 30, 34, 40, 41, 46, 50, 56, 60, 67, 69, 73, 76, 80].into_iter().enumerate() {
+                let (x, y) = (ox + (d % 9) as isize * cell, oy + (d / 9) as isize * cell);
+                font::centered(c, x, cell as usize, y + (cell - fs as isize * 5 / 4) / 2, &format!("{}", (i * 7) % 9 + 1), fs, Weight::Semibold, Color::hex(0x1d2a33));
+            }
+            return;
+        }
+        8 => {
+            let cell = (hi * 18 / 100).max(10);
+            let (ox, oy) = (wi / 2 - cell * 3, hi / 2 - cell * 2);
+            for i in 0..24isize {
+                let (x, y) = (ox + (i % 6) * cell, oy + (i / 6) * cell);
+                let open = matches!(i, 7 | 8 | 13 | 14 | 15 | 19 | 20);
+                c.rrect(x + 1, y + 1, cell as usize - 2, cell as usize - 2, 4, Color::hex(if open { 0x3a322c } else { 0x8a7462 }), 255);
+                let fs = (cell * 55 / 100) as u16;
+                if let Some(n) = [(8, "1"), (14, "2"), (19, "1"), (13, "3")].iter().find(|(k, _)| *k == i).map(|(_, n)| *n) {
+                    font::centered(c, x, cell as usize, y + (cell - fs as isize * 5 / 4) / 2, n, fs, Weight::Semibold, Color::hex(0x6fd38a));
+                }
+                if i == 10 {
+                    c.fill_rect(x + cell * 4 / 10, y + cell / 4, 2, (cell / 2) as usize, ui::WHITE);
+                    c.rrect(x + cell * 4 / 10 + 2, y + cell / 4, (cell / 3) as usize, (cell / 5) as usize, 1, Color::hex(0xff6a4a), 255);
+                }
+            }
+            return;
+        }
         _ => {
             let cw = wi / 7;
             for k in 0..7isize {
@@ -334,7 +405,9 @@ fn paint_card(c: &mut Canvas, i: usize, g: &Info, w: usize, h: usize) {
     }
     let s = 92.min(h.saturating_sub(16));
     soft_glow(c, wi / 2, hi / 2 + 6, 76, Color::rgb(0, 0, 0), 90);
-    ui::icon(c, (wi - s as isize) / 2, (hi - s as isize) / 2, s, g.icon);
+    if let Some(icon) = g.icon {
+        ui::icon(c, (wi - s as isize) / 2, (hi - s as isize) / 2, s, icon);
+    }
 }
 
 // ======================================================================================

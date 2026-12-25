@@ -112,13 +112,34 @@ pub fn init(w: usize, h: usize) {
     });
 }
 
+/// While a pipe runs, command output goes here instead of the screen.
+static CAPTURE: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
+
+/// Starts collecting output (for `a | b` and `a > file`).
+pub fn capture_start() {
+    *CAPTURE.lock() = Some(alloc::string::String::new());
+}
+
+/// Stops collecting and returns what was printed.
+pub fn capture_end() -> alloc::string::String {
+    CAPTURE.lock().take().unwrap_or_default()
+}
+
 pub fn write_fmt(args: fmt::Arguments) {
+    if let Some(buf) = CAPTURE.lock().as_mut() {
+        let _ = fmt::Write::write_fmt(buf, args);
+        return;
+    }
     if let Some(t) = TERM.lock().as_mut() {
         let _ = fmt::Write::write_fmt(t, args);
     }
 }
 
 pub fn write_bytes(bytes: &[u8]) {
+    if let Some(buf) = CAPTURE.lock().as_mut() {
+        buf.extend(bytes.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }));
+        return;
+    }
     if let Some(t) = TERM.lock().as_mut() {
         for &b in bytes {
             let ch = if b.is_ascii() { b as char } else { '?' };

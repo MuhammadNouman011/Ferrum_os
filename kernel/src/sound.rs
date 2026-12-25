@@ -26,8 +26,14 @@ fn tone_off() {
     }
 }
 
+/// Quick settings can turn every sound off.
+pub static MUTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Plays notes as (frequency Hz, duration ms); 0 Hz = rest. Busy-waits.
 pub fn play(notes: &[(u32, u64)]) {
+    if MUTED.load(core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     for &(hz, ms) in notes {
         if hz == 0 {
             tone_off();

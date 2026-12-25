@@ -16,6 +16,8 @@ pub enum Key {
     Left,
     Right,
     F(u8),
+    /// the Print Screen key
+    Print,
 }
 
 const QUEUE: usize = 128;
@@ -90,8 +92,21 @@ pub fn init() {
     ));
 }
 
+/// Whether an Alt key is held down (for Alt+Tab).
+pub static ALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn alt() -> bool {
+    ALT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Called from the keyboard interrupt.
 pub fn on_scancode(code: u8) {
+    // 0x38 is Alt going down, 0xB8 Alt coming up (Right Alt sends the same after 0xE0)
+    match code {
+        0x38 => ALT.store(true, core::sync::atomic::Ordering::Relaxed),
+        0xB8 => ALT.store(false, core::sync::atomic::Ordering::Relaxed),
+        _ => {}
+    }
     let mut dec = DECODER.lock();
     let Some(kb) = dec.as_mut() else { return };
     let Ok(Some(event)) = kb.add_byte(code) else { return };
@@ -119,6 +134,7 @@ pub fn on_scancode(code: u8) {
             KeyCode::F10 => Key::F(10),
             KeyCode::F11 => Key::F(11),
             KeyCode::F12 => Key::F(12),
+            KeyCode::PrintScreen => Key::Print,
             _ => return,
         },
     };

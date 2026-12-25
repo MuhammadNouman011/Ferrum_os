@@ -86,7 +86,20 @@ pub fn request_lock() {
 /// Friendly (non-alarm) notifications from anywhere in the kernel.
 static NOTES: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
 
+/// Quick settings: warm screen colours, hide notifications, screen brightness (30..100).
+pub static NIGHT_LIGHT: AtomicBool = AtomicBool::new(false);
+pub static DO_NOT_DISTURB: AtomicBool = AtomicBool::new(false);
+pub static BRIGHTNESS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(100);
+
+/// the taskbar area with the network and shield icons, left of the clock
+const QUICK_W: isize = 76;
+const QUICK_PW: usize = 372;
+const QUICK_PH: usize = 268;
+
 pub fn notify(title: &str, detail: &str) {
+    if DO_NOT_DISTURB.load(Ordering::Relaxed) {
+        return;
+    }
     let mut n = NOTES.lock();
     if n.len() < 8 {
         n.push((String::from(title), String::from(detail)));
@@ -320,6 +333,10 @@ pub struct Desktop {
     acted: bool,
     /// right-click menu, opened at this point
     menu: Option<(isize, isize)>,
+    /// Alt+Tab: the window picked so far, counted from the top window
+    switcher: Option<usize>,
+    /// the Quick settings panel is open
+    quick: bool,
     /// for double-clicking a title bar
     last_title_click: u64,
     last_title_kind: Option<AppKind>,
@@ -400,6 +417,8 @@ pub fn run() {
         cursor_rect: (0, 0, 0, 0),
         acted: false,
         menu: None,
+        switcher: None,
+        quick: false,
         last_title_click: 0,
         last_title_kind: None,
         desk_sel: None,
@@ -461,7 +480,7 @@ pub fn run() {
         // whole screen follows the mouse; elsewhere only the cursor moves at full
         // speed and hover effects catch up every 50 ms.
         let my = mouse::Y.load(Ordering::Relaxed).max(0) as usize;
-        let hot = d.launcher_open || d.menu.is_some() || d.locked || my >= d.dock_strip_top() || my < TOPBAR_H;
+        let hot = d.launcher_open || d.quick || d.switcher.is_some() || d.menu.is_some() || d.locked || my >= d.dock_strip_top() || my < TOPBAR_H;
         // full redraws for hover effects at most ~60 times a second; in between
         // only the cursor moves, so the pointer never waits for a whole frame
         let hover_due = moved && start - last_frame >= if hot || was_hot { 16 } else { 50 };
@@ -635,7 +654,33 @@ impl Desktop {
 
     // ---- input ---------------------------------------------------------------------
 
+    /// Print Screen: saves the last frame (half size) as shotN.bmp.
+    fn screenshot(&mut self) {
+        let n = (1..1000).find(|k| crate::fs::read(&alloc::format!("shot{k}.bmp")).is_err()).unwrap_or(999);
+        let name = alloc::format!("shot{n}.bmp");
+        let bmp = crate::image::encode_bmp(&self.screen, 2);
+        match crate::fs::write(&name, &bmp) {
+            Ok(()) => notify("Screenshot saved", &alloc::format!("{name} is in Files")),
+            Err(_) => notify("Screenshot not saved", "FerrumFS refused the file"),
+        }
+    }
+
+    /// Letting go of Alt brings the window picked with Tab to the front.
+    fn finish_switch(&mut self) {
+        if let Some(k) = self.switcher {
+            if !keyboard::alt() {
+                self.switcher = None;
+                let n = self.windows.len();
+                if k < n {
+                    self.raise(n - 1 - k);
+                }
+                self.acted = true;
+            }
+        }
+    }
+
     fn handle_keys(&mut self) {
+        self.finish_switch();
         while let Some(key) = keyboard::pop() {
             if self.locked {
                 self.lock_key(key);
@@ -661,6 +706,16 @@ impl Desktop {
                 }
                 continue;
             }
+            if key == Key::Tab && keyboard::alt() {
+                let n = self.windows.len();
+                if n > 0 {
+                    self.switcher = Some(match self.switcher {
+                        Some(k) => (k + 1) % n,
+                        None => 1 % n,
+                    });
+                }
+                continue;
+            }
             match key {
                 Key::F(2) => toggle_xray(),
                 Key::F(1) => self.open(AppKind::Terminal),
@@ -672,6 +727,8 @@ impl Desktop {
                     }
                 }
                 Key::F(12) => self.lock(),
+                Key::Print => self.screenshot(),
+                Key::Escape if self.quick => self.quick = false,
                 Key::Escape if XRAY.load(Ordering::Relaxed) => toggle_xray(),
                 _ => match self.top_visible() {
                     Some(i) if self.windows[i].kind == AppKind::Terminal => keyboard::route(key, Target::Terminal),
@@ -763,6 +820,20 @@ impl Desktop {
             toggle_xray(); // click anywhere leaves X-Ray mode
             return;
         }
+        if self.quick {
+            let (px, py) = self.quick_origin();
+            if ui::inside(mx, my, px, py, QUICK_PW, QUICK_PH) {
+                self.quick_click(mx - px, my - py);
+            } else {
+                self.quick = false;
+                if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W - QUICK_W && mx < self.w as isize - CLOCK_W {
+                    return; // the click that closes it should not open it again
+                }
+            }
+            if self.quick {
+                return;
+            }
+        }
         if let Some((ox, oy)) = self.menu.take() {
             let (x, y) = self.menu_pos(ox, oy);
             for i in 0..MENU.len() {
@@ -792,6 +863,13 @@ impl Desktop {
         if ui::inside(mx, my, qx, qy, qw, qh) {
             self.launcher_open = true;
             self.query.clear();
+            return;
+        }
+
+        // the network and shield icons open Quick settings
+        if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W - QUICK_W && mx < self.w as isize - CLOCK_W {
+            self.quick = true;
+            self.launcher_open = false;
             return;
         }
 
@@ -1102,7 +1180,21 @@ impl Desktop {
         if self.menu.is_some() {
             self.draw_menu();
         }
+        if self.switcher.is_some() {
+            self.draw_switcher();
+        }
+        if self.quick {
+            self.draw_quick();
+        }
         self.draw_toasts();
+        // night light warms the colours; brightness dims everything
+        if NIGHT_LIGHT.load(Ordering::Relaxed) {
+            self.screen.blend_rect(0, 0, self.w, self.h, Color::hex(0xff8a2a), 34);
+        }
+        let b = BRIGHTNESS.load(Ordering::Relaxed).clamp(30, 100);
+        if b < 100 {
+            self.screen.blend_rect(0, 0, self.w, self.h, Color::rgb(0, 0, 0), ((100 - b as usize) * 220 / 100) as u8);
+        }
         if XRAY.load(Ordering::Relaxed) {
             self.xray.draw(&mut self.screen);
         }
@@ -1144,6 +1236,8 @@ impl Desktop {
         k |= hover.map(|h| h as u64 + 1).unwrap_or(0) << 8;
         let (qx, qy, qw, qh) = self.dock_search();
         k |= (ui::inside(mx, my, qx, qy, qw, qh) as u64) << 14;
+        let qz = self.w as isize - CLOCK_W - QUICK_W;
+        k |= ((self.quick || (my >= (self.h - TASKBAR_H) as isize && mx >= qz && mx < self.w as isize - CLOCK_W)) as u64) << 13;
         k |= self.focused().map(|f| f as u64 + 1).unwrap_or(0);
         k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for (i, kind) in AppKind::ALL.iter().enumerate() {
@@ -1372,6 +1466,7 @@ impl Desktop {
         let running: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && !w.minimized)).collect();
         let open: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
         let launcher = self.launcher_open;
+        let quick_open = self.quick;
         let s = &mut self.screen;
         // bar: acrylic-like tint over the wallpaper and a hairline on top
         s.blend_rect(dx, dy, dw, dh, Color::hex(0x16181d), 222);
@@ -1444,6 +1539,10 @@ impl Desktop {
         if ui::inside(mx, my, dw as isize - CLOCK_W, dy, CLOCK_W as usize, dh) {
             s.rrect(dw as isize - CLOCK_W + 2, dy + 5, CLOCK_W as usize - 6, dh - 12, 6, ui::WHITE, 18);
         }
+        let qx = dw as isize - CLOCK_W - QUICK_W;
+        if quick_open || ui::inside(mx, my, qx, dy, QUICK_W as usize, dh) {
+            s.rrect(qx + 2, dy + 5, QUICK_W as usize - 4, dh - 12, 6, ui::WHITE, if quick_open { 26 } else { 18 });
+        }
         let mut rx = right - cwid - 26;
         // firewall shield
         let fw_on = crate::security::FIREWALL.lock().enabled;
@@ -1470,6 +1569,133 @@ impl Desktop {
             let tty = dy - 40;
             flyout(s, tx, tty, tw, 30, 6);
             font::draw(s, tx + 11, tty + 6, label, 13, Weight::Regular, ui::TEXT);
+        }
+    }
+
+    fn quick_origin(&self) -> (isize, isize) {
+        ((self.w - QUICK_PW - 12) as isize, (self.h - TASKBAR_H - QUICK_PH - 12) as isize)
+    }
+
+    /// The tiles: (label, on?) in a 3 x 2 grid.
+    fn quick_tiles(&self) -> [(&'static str, &'static str, bool); 6] {
+        let fw = crate::security::FIREWALL.lock().enabled;
+        [
+            ("Network", if crate::net::UP.load(Ordering::Relaxed) { "Connected" } else { "Off" }, crate::net::UP.load(Ordering::Relaxed)),
+            ("Firewall", if fw { "On" } else { "Off" }, fw),
+            ("Night light", if NIGHT_LIGHT.load(Ordering::Relaxed) { "On" } else { "Off" }, NIGHT_LIGHT.load(Ordering::Relaxed)),
+            ("Do not disturb", if DO_NOT_DISTURB.load(Ordering::Relaxed) { "On" } else { "Off" }, DO_NOT_DISTURB.load(Ordering::Relaxed)),
+            ("Sound", if crate::sound::MUTED.load(Ordering::Relaxed) { "Muted" } else { "On" }, !crate::sound::MUTED.load(Ordering::Relaxed)),
+            ("Next background", "", false),
+        ]
+    }
+
+    fn quick_tile_rect(i: usize) -> (isize, isize, usize, usize) {
+        let (tw, th) = (108usize, 72usize);
+        (16 + (i % 3) as isize * (tw as isize + 10), 16 + (i / 3) as isize * (th as isize + 10), tw, th)
+    }
+
+    fn quick_click(&mut self, x: isize, y: isize) {
+        for i in 0..6 {
+            let (tx, ty, tw, th) = Self::quick_tile_rect(i);
+            if ui::inside(x, y, tx, ty, tw, th) {
+                match i {
+                    0 => self.open(AppKind::Network),
+                    1 => {
+                        let mut f = crate::security::FIREWALL.lock();
+                        f.enabled = !f.enabled;
+                    }
+                    2 => {
+                        NIGHT_LIGHT.fetch_xor(true, Ordering::Relaxed);
+                    }
+                    3 => {
+                        DO_NOT_DISTURB.fetch_xor(true, Ordering::Relaxed);
+                    }
+                    4 => {
+                        crate::sound::MUTED.fetch_xor(true, Ordering::Relaxed);
+                    }
+                    _ => ui::set_theme((ui::theme_index() + 1) % ui::THEMES.len()),
+                }
+                if i == 0 {
+                    self.quick = false;
+                }
+                self.acted = true;
+                return;
+            }
+        }
+        // brightness slider
+        let (sx, sw) = (60isize, QUICK_PW - 92);
+        if y >= 186 && y < 226 {
+            let pct = ((x - sx).clamp(0, sw as isize) as usize * 100 / sw).max(30);
+            BRIGHTNESS.store(pct as u8, Ordering::Relaxed);
+            self.acted = true;
+        }
+    }
+
+    fn draw_quick(&mut self) {
+        let (px, py) = self.quick_origin();
+        let tiles = self.quick_tiles();
+        let s = &mut self.screen;
+        s.shadow(px, py + 8, QUICK_PW, QUICK_PH, 14, 22, 130);
+        flyout(s, px, py, QUICK_PW, QUICK_PH, 14);
+        for (i, (label, state, on)) in tiles.iter().enumerate() {
+            let (tx, ty, tw, th) = Self::quick_tile_rect(i);
+            let (x, y) = (px + tx, py + ty);
+            let hot = ui::hovered(x, y, tw, th);
+            if *on {
+                s.rrect(x, y, tw, th, 10, ui::accent(), 255);
+            } else {
+                s.rrect(x, y, tw, th, 10, ui::WHITE, if hot { 34 } else { 20 });
+            }
+            let ink = if *on { Color::hex(0x1a1208) } else { ui::TEXT };
+            font::draw(s, x + 12, y + 14, label, 13, Weight::Semibold, ink);
+            if !state.is_empty() {
+                font::draw(s, x + 12, y + 38, state, 12, Weight::Regular, if *on { Color::hex(0x3a2810) } else { ui::MUTED });
+            }
+        }
+        // brightness
+        let b = BRIGHTNESS.load(Ordering::Relaxed) as usize;
+        let (sx, sy, sw) = (px + 60, py + 206, QUICK_PW - 92);
+        // a small sun
+        s.disc(px + 32, sy, 6, ui::TEXT, 255);
+        for k in 0..8 {
+            let a = k as f32 * core::f32::consts::FRAC_PI_4;
+            let (dx, dy) = ((ui::cos(a) * 10.0) as isize, (ui::sin(a) * 10.0) as isize);
+            s.disc(px + 32 + dx, sy + dy, 1, ui::TEXT, 255);
+        }
+        s.rrect(sx, sy - 2, sw, 4, 2, ui::WHITE, 40);
+        let fill = sw * b / 100;
+        s.rrect(sx, sy - 2, fill, 4, 2, ui::accent(), 255);
+        s.disc(sx + fill as isize, sy, 9, ui::WHITE, 255);
+        s.disc(sx + fill as isize, sy, 5, ui::accent(), 255);
+        font::draw(s, px + 16, py + QUICK_PH as isize - 30, &alloc::format!("Brightness {b}%"), 12, Weight::Regular, ui::MUTED);
+    }
+
+    /// The Alt+Tab panel: one tile per window, newest first, the picked one outlined.
+    fn draw_switcher(&mut self) {
+        let Some(pick) = self.switcher else { return };
+        let items: Vec<(AppKind, bool)> = self.windows.iter().rev().map(|w| (w.kind, w.minimized)).collect();
+        let (tw, th, gap) = (150usize, 132usize, 12usize);
+        let per_row = items.len().min(8);
+        let rows = items.len().div_ceil(8);
+        let w = per_row * tw + (per_row + 1) * gap;
+        let h = rows * th + (rows + 1) * gap;
+        let x = (self.w as isize - w as isize) / 2;
+        let y = (self.h as isize - TASKBAR_H as isize - h as isize) / 2;
+        let s = &mut self.screen;
+        s.shadow(x, y + 8, w, h, 16, 24, 140);
+        flyout(s, x, y, w, h, 16);
+        for (i, (kind, min)) in items.iter().enumerate() {
+            let tx = x + (gap + (i % 8) * (tw + gap)) as isize;
+            let ty = y + (gap + (i / 8) * (th + gap)) as isize;
+            if i == pick {
+                s.rrect(tx, ty, tw, th, 10, ui::WHITE, 30);
+                s.rrect_outline(tx, ty, tw, th, 10, ui::accent(), 255);
+                s.rrect_outline(tx + 1, ty + 1, tw - 2, th - 2, 9, ui::accent(), 255);
+            }
+            ui::icon(s, tx + (tw as isize - 56) / 2, ty + 18, 56, kind.icon());
+            let name = font::fit(kind.title(), 14, Weight::Regular, tw - 16);
+            let nw = font::width(&name, 14, Weight::Regular) as isize;
+            font::draw(s, tx + (tw as isize - nw) / 2, ty + 86, &name, 14, Weight::Regular, if *min { ui::MUTED } else { ui::TEXT });
         }
     }
 

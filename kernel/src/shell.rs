@@ -135,7 +135,80 @@ const COMMANDS: &[&str] = &[
     "decrypt", "passwd", "pwcheck", "seclog", "audit", "lock", "ai",
 ];
 
+/// Runs a line that may hold pipes (`ps | grep shell`) and a redirect (`ls > list.txt`).
 pub fn execute(line: &str) {
+    let (line, target) = match line.split_once('>') {
+        Some((l, f)) => (l, Some(f.trim())),
+        None => (line, None),
+    };
+    let mut stages = line.split('|').map(str::trim);
+    let first = stages.next().unwrap_or("");
+    let rest: Vec<&str> = stages.filter(|s| !s.is_empty()).collect();
+    if rest.is_empty() && target.is_none() {
+        return execute_one(first);
+    }
+    term::capture_start();
+    execute_one(first);
+    let mut text = term::capture_end();
+    for stage in rest {
+        text = match filter(stage, &text) {
+            Ok(t) => t,
+            Err(e) => {
+                tcolor!(palette::ERR, "{e}\n");
+                return;
+            }
+        };
+    }
+    match target {
+        Some(f) => match crate::fs::write(f, text.as_bytes()) {
+            Ok(()) => tprintln!("saved {} bytes to {f}", text.len()),
+            Err(_) => tcolor!(palette::ERR, "{f}: not a valid file name\n"),
+        },
+        None => tprint!("{text}"),
+    }
+}
+
+/// The commands that can sit on the right of a pipe; each gets the text on its left.
+fn filter(stage: &str, input: &str) -> Result<String, String> {
+    let mut parts = stage.split_whitespace();
+    let cmd = parts.next().unwrap_or("");
+    let args: Vec<&str> = parts.collect();
+    let lines = input.lines();
+    let n = args.first().and_then(|a| a.trim_start_matches('-').parse::<usize>().ok()).unwrap_or(10);
+    let join = |v: Vec<&str>| {
+        let mut s = v.join("\n");
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        s
+    };
+    Ok(match cmd {
+        "grep" => {
+            let word = args.first().ok_or_else(|| String::from("grep: what should I look for? e.g. ps | grep shell"))?.to_ascii_lowercase();
+            join(lines.filter(|l| l.to_ascii_lowercase().contains(&word)).collect())
+        }
+        "head" => join(lines.take(n).collect()),
+        "tail" => {
+            let v: Vec<&str> = lines.collect();
+            join(v[v.len().saturating_sub(n)..].to_vec())
+        }
+        "sort" => {
+            let mut v: Vec<&str> = lines.collect();
+            v.sort_unstable();
+            join(v)
+        }
+        "uniq" => {
+            let mut v: Vec<&str> = lines.collect();
+            v.dedup();
+            join(v)
+        }
+        "wc" => alloc::format!("{} lines, {} words, {} characters\n", input.lines().count(), input.split_whitespace().count(), input.len()),
+        "" => input.into(),
+        other => return Err(alloc::format!("{other}: cannot be used after '|' (try grep, head, tail, sort, uniq or wc)")),
+    })
+}
+
+fn execute_one(line: &str) {
     let mut parts = line.split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();

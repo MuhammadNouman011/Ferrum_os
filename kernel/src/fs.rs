@@ -52,6 +52,14 @@ pub fn init() {
     for (name, text) in seed {
         files.push(File { name: String::from(*name), data: Vec::from(text.as_bytes()), modified: 0 });
     }
+    // the scenic wallpapers, so the Files app has pictures to show
+    for t in crate::ui::THEMES.iter() {
+        if let Some((full, _)) = t.photo {
+            let mut name: String = t.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+            name.push_str(".jpg");
+            files.push(File { name, data: Vec::from(full), modified: 0 });
+        }
+    }
 }
 
 /// (name, size) of every file.

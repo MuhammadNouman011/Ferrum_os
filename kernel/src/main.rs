@@ -19,6 +19,8 @@ mod apps_arcade;
 mod apps_breaker;
 mod apps_daily;
 mod apps_games;
+mod apps_puzzle;
+mod image;
 mod boot_screen;
 mod canvas;
 mod console;

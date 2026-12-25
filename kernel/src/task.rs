@@ -20,7 +20,8 @@ use spin::Mutex;
 use x86_64::structures::paging::PageTableFlags;
 use x86_64::VirtAddr;
 
-const KSTACK_SIZE: usize = 64 * 1024;
+/// 256 KB: decoding a JPEG inside an app needs more than 64 KB
+const KSTACK_SIZE: usize = 256 * 1024;
 const QUANTUM_MS: u64 = 20;
 pub const MAX_PROCS: usize = 64;
 /// Ticks of history kept for the X-Ray scheduler timeline.

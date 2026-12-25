@@ -22,12 +22,12 @@ const SMALL: FontSize = FontSize::Small;
 pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
     match kind {
         AppKind::Terminal => terminal_size(sw, sh),
-        AppKind::Files => (640, 400),
+        AppKind::Files => (1000, 620),
         AppKind::Monitor => (640, 540),
         AppKind::Notes => (540, 380),
         AppKind::Calculator => (300, 446),
         AppKind::Paint => (660, 430),
-        AppKind::Games => (980, 700),
+        AppKind::Games => (1080, 820),
         AppKind::Clock => (760, 470),
         AppKind::Weather => (820, 560),
         AppKind::Settings => (800, 620),

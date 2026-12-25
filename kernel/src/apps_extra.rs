@@ -242,37 +242,51 @@ pub struct Files {
     selected: usize,
     status: String,
     created: u32,
+    /// the picture shown in the preview: file name, box size, and the drawn picture
+    preview: Option<(String, usize, usize, Canvas)>,
 }
 
-const FILE_ROW_H: usize = 34;
-const LIST_X: isize = 180;
-const LIST_W: usize = 230;
+const FILE_ROW_H: usize = 40;
+const SIDE_W: usize = 190;
+const LIST_X: isize = SIDE_W as isize + 16;
+const LIST_W: usize = 300;
+const LIST_TOP: isize = 64;
+
+fn size_text(n: usize) -> String {
+    if n >= 1 << 20 {
+        alloc::format!("{}.{} MB", n >> 20, (n % (1 << 20)) * 10 >> 20)
+    } else if n >= 1024 {
+        alloc::format!("{} KB", n / 1024)
+    } else {
+        alloc::format!("{n} bytes")
+    }
+}
 
 impl Files {
     pub fn new() -> Self {
-        Files { selected: 0, status: String::from("FerrumFS lives in RAM: files vanish on reboot"), created: 0 }
+        Files { selected: 0, status: String::from("Files live in memory. Save them to disk with the 'save' command."), created: 0, preview: None }
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
         let files = fs::list();
-        if ui::inside(x, y, LIST_X + 10, 12, 110, 30) {
+        if ui::inside(x, y, LIST_X, 14, 120, 34) {
             self.created += 1;
             let name = alloc::format!("new{}.txt", self.created);
             let _ = fs::write(&name, b"Created from the Files app.\n");
-            self.status = alloc::format!("created {name}");
+            self.status = alloc::format!("Created {name}");
             self.selected = fs::list().iter().position(|(n, _)| *n == name).unwrap_or(0);
             return;
         }
-        if ui::inside(x, y, LIST_X + 130, 12, 90, 30) {
+        if ui::inside(x, y, LIST_X + 132, 14, 96, 34) {
             if let Some((name, _)) = files.get(self.selected) {
                 let _ = fs::remove(name);
-                self.status = alloc::format!("deleted {name}");
+                self.status = alloc::format!("Deleted {name}");
                 self.selected = self.selected.saturating_sub(1);
             }
             return;
         }
-        if x >= LIST_X && x < LIST_X + LIST_W as isize && y >= 56 {
-            let i = (y - 56) as usize / FILE_ROW_H;
+        if x >= LIST_X && x < LIST_X + LIST_W as isize && y >= LIST_TOP {
+            let i = (y - LIST_TOP) as usize / FILE_ROW_H;
             if i < files.len() {
                 self.selected = i;
             }
@@ -293,75 +307,106 @@ impl Files {
         if self.selected >= files.len() {
             self.selected = files.len().saturating_sub(1);
         }
+        let (w, h) = (c.w, c.h);
         c.fill(BG);
 
-        // sidebar
-        c.fill_rect(0, 0, 170, c.h, Color::hex(0x171a23));
-        c.text(18, 18, "PLACES", SMALL, true, MUTED);
-        c.rrect(10, 40, 150, 32, 8, ui::accent(), 50);
-        ui::icon(c, 18, 44, 24, ui::Icon::Files);
-        c.text(50, 48, "FerrumFS", SMALL, true, ui::WHITE);
-        c.text(18, 96, "STORAGE", SMALL, true, MUTED);
-        let line = alloc::format!("{} files", files.len());
-        c.text(18, 120, &line, SMALL, false, ui::WHITE);
-        let line = alloc::format!("{} bytes", fs::total_bytes());
-        c.text(18, 140, &line, SMALL, false, MUTED);
-        c.text(18, 172, "in-memory file", SMALL, false, MUTED);
-        c.text(18, 190, "system (RAM)", SMALL, false, MUTED);
+        // sidebar: where the files are and how much room they take
+        c.fill_rect(0, 0, SIDE_W, h, Color::hex(0x171a23));
+        font::draw(c, 20, 20, "Places", 13, Weight::Regular, MUTED);
+        c.rrect(10, 42, SIDE_W - 20, 38, 8, ui::accent(), 40);
+        ui::icon(c, 20, 47, 28, ui::Icon::Files);
+        font::draw(c, 58, 51, "FerrumFS", 15, Weight::Semibold, ui::WHITE);
+        let total = fs::total_bytes();
+        font::draw(c, 20, 104, "Storage", 13, Weight::Regular, MUTED);
+        font::draw(c, 20, 126, &size_text(total), 18, Weight::Semibold, ui::WHITE);
+        font::draw(c, 20, 152, &alloc::format!("in {} files", files.len()), 13, Weight::Regular, MUTED);
+        let bw = SIDE_W - 40;
+        c.rrect(20, 178, bw, 6, 3, ui::WHITE, 30);
+        c.rrect(20, 178, (bw * total.min(16 << 20) / (16 << 20)).max(6), 6, 3, ui::accent(), 255);
+        font::draw(c, 20, 192, "of 16 MB", 12, Weight::Regular, MUTED);
 
         // toolbar
-        ui::button(c, LIST_X + 10, 12, 110, 30, "+ New file", ui::accent(), DARK_INK);
-        ui::button(c, LIST_X + 130, 12, 90, 30, "Delete", Color::hex(0x3a2228), Color::hex(0xff9b9b));
+        ui::button(c, LIST_X, 14, 120, 34, "New file", ui::accent(), DARK_INK);
+        ui::button(c, LIST_X + 132, 14, 96, 34, "Delete", Color::hex(0x3a2228), Color::hex(0xff9b9b));
 
         // file list
         for (i, (name, size)) in files.iter().enumerate() {
-            let y = 56 + (i * FILE_ROW_H) as isize;
-            if y + FILE_ROW_H as isize > c.h as isize - 30 {
+            let y = LIST_TOP + (i * FILE_ROW_H) as isize;
+            if y + FILE_ROW_H as isize > h as isize - 34 {
                 break;
             }
-            if i == self.selected {
+            let sel = i == self.selected;
+            if sel {
                 c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 8, ui::accent(), 45);
+            } else if ui::hovered(LIST_X, y, LIST_W, FILE_ROW_H - 4) {
+                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 8, ui::WHITE, 14);
             }
-            // little document icon
-            c.rrect(LIST_X + 10, y + 6, 16, 20, 3, Color::hex(0xdfe7f5), 255);
-            c.fill_rect(LIST_X + 13, y + 13, 10, 1, Color::hex(0x8a94a8));
-            c.fill_rect(LIST_X + 13, y + 17, 10, 1, Color::hex(0x8a94a8));
-            c.text(LIST_X + 36, y + 8, name, SMALL, i == self.selected, ui::WHITE);
-            let sz = alloc::format!("{size} B");
-            let sw = Canvas::text_width(&sz, SMALL) as isize;
-            c.text(LIST_X + LIST_W as isize - 10 - sw, y + 8, &sz, SMALL, false, MUTED);
+            if crate::image::is_picture(name) {
+                // a little landscape
+                c.rrect(LIST_X + 10, y + 8, 22, 20, 4, Color::hex(0x5aa0e8), 255);
+                c.disc(LIST_X + 26, y + 14, 3, Color::hex(0xffe08a), 255);
+                for k in 0..8isize {
+                    c.fill_rect(LIST_X + 12 + k, y + 24 - k / 2, 1, (k / 2 + 2) as usize, Color::hex(0x3d8a5a));
+                    c.fill_rect(LIST_X + 30 - k, y + 24 - k / 3, 1, (k / 3 + 2) as usize, Color::hex(0x2f7048));
+                }
+            } else {
+                c.rrect(LIST_X + 12, y + 6, 18, 24, 3, Color::hex(0xdfe7f5), 255);
+                for k in 0..3isize {
+                    c.fill_rect(LIST_X + 15, y + 13 + k * 4, 12, 1, Color::hex(0x8a94a8));
+                }
+            }
+            let nm = font::fit(name, 14, Weight::Regular, LIST_W - 130);
+            font::draw(c, LIST_X + 44, y + 9, &nm, 14, if sel { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
+            let sz = size_text(*size);
+            let sw = font::width(&sz, 12, Weight::Regular) as isize;
+            font::draw(c, LIST_X + LIST_W as isize - 12 - sw, y + 11, &sz, 12, Weight::Regular, MUTED);
         }
 
         // preview of the selected file
-        let px = LIST_X + LIST_W as isize + 12;
-        let pw = c.w - px as usize - 12;
-        c.rrect(px, 56, pw, c.h - 96, 10, CARD, 255);
-        if let Some((name, _)) = files.get(self.selected) {
-            c.text(px + 14, 68, name, SMALL, true, ui::accent());
-            let text = fs::read(name).ok().and_then(|d| String::from_utf8(d).ok()).unwrap_or_default();
-            let cols = (pw - 28) / SMALL.width();
-            let mut row = 0;
-            'outer: for raw in text.split('\n') {
-                if raw.is_empty() {
-                    row += 1;
-                    continue;
+        let px = LIST_X + LIST_W as isize + 14;
+        let pw = w.saturating_sub(px as usize + 14);
+        let ph = h.saturating_sub(LIST_TOP as usize + 44);
+        c.rrect(px, LIST_TOP - 50, pw, ph + 50, 10, CARD, 255);
+        if let Some((name, size)) = files.get(self.selected) {
+            font::draw(c, px + 16, LIST_TOP - 36, &font::fit(name, 16, Weight::Semibold, pw - 120), 16, Weight::Semibold, ui::WHITE);
+            let sz = size_text(*size);
+            let sw = font::width(&sz, 12, Weight::Regular) as isize;
+            font::draw(c, px + pw as isize - 16 - sw, LIST_TOP - 33, &sz, 12, Weight::Regular, MUTED);
+            let (bx, by, bw, bh) = (px + 12, LIST_TOP, pw.saturating_sub(24), ph.saturating_sub(12));
+            if crate::image::is_picture(name) {
+                let fresh = matches!(&self.preview, Some((n, pw0, ph0, _)) if n == name && *pw0 == bw && *ph0 == bh);
+                if !fresh {
+                    let pic = fs::read(name).ok().and_then(|d| crate::image::decode(name, &d));
+                    self.preview = pic.map(|p| (name.clone(), bw, bh, crate::image::fit(&p, bw, bh, 0x1e2230)));
                 }
-                for line in desktop::wrap(raw, cols) {
-                    let y = 96 + row * 18;
-                    if y > c.h as isize - 62 {
-                        break 'outer;
+                match &self.preview {
+                    Some((_, _, _, pic)) => c.draw_canvas(pic, bx, by),
+                    None => {
+                        font::draw(c, bx + 4, by + 8, "This picture could not be opened.", 14, Weight::Regular, MUTED);
                     }
-                    c.text(px + 14, y, &line, SMALL, false, Color::hex(0xd8dbe3));
-                    row += 1;
+                }
+            } else {
+                let text = fs::read(name).ok().and_then(|d| String::from_utf8(d).ok()).unwrap_or_default();
+                let mut row = 0isize;
+                'outer: for raw in text.split('\n') {
+                    let lines = if raw.is_empty() { alloc::vec![String::new()] } else { font::wrap(raw, 14, Weight::Regular, bw - 8) };
+                    for line in lines {
+                        let y = by + 4 + row * 21;
+                        if y > by + bh as isize - 20 {
+                            break 'outer;
+                        }
+                        font::draw(c, bx + 4, y, &line, 14, Weight::Regular, Color::hex(0xd8dbe3));
+                        row += 1;
+                    }
                 }
             }
         } else {
-            c.text(px + 14, 68, "no files", SMALL, false, MUTED);
+            font::draw(c, px + 16, LIST_TOP, "No files yet. Make one with New file.", 14, Weight::Regular, MUTED);
         }
 
         // status bar
-        c.fill_rect(0, c.h as isize - 30, c.w, 30, Color::hex(0x0e1016));
-        c.text(14, c.h as isize - 23, &self.status, SMALL, false, MUTED);
+        c.fill_rect(0, h as isize - 30, w, 30, Color::hex(0x0e1016));
+        font::draw(c, SIDE_W as isize + 16, h as isize - 24, &self.status, 13, Weight::Regular, MUTED);
     }
 }
 
