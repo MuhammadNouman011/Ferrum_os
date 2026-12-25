@@ -264,7 +264,16 @@ fn size_text(n: usize) -> String {
 
 impl Files {
     pub fn new() -> Self {
-        Files { selected: 0, status: String::from("Files live in memory. Save them to disk with the 'save' command."), created: 0, preview: None }
+        Files {
+            selected: 0,
+            status: String::from(if fs::on_disk() {
+                "Your files are saved on the data disk automatically."
+            } else {
+                "No data disk: files last until Ferrum is switched off."
+            }),
+            created: 0,
+            preview: None,
+        }
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
@@ -316,6 +325,7 @@ impl Files {
         c.rrect(10, 42, SIDE_W - 20, 38, 8, ui::accent(), 40);
         ui::icon(c, 20, 47, 28, ui::Icon::Files);
         font::draw(c, 58, 51, "FerrumFS", 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, 20, 230, if fs::on_disk() { "Saved on disk" } else { "In memory only" }, 13, Weight::Semibold, if fs::on_disk() { Color::hex(0x7ee2a0) } else { Color::hex(0xffc069) });
         let total = fs::total_bytes();
         font::draw(c, 20, 104, "Storage", 13, Weight::Regular, MUTED);
         font::draw(c, 20, 126, &size_text(total), 18, Weight::Semibold, ui::WHITE);

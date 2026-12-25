@@ -43,7 +43,10 @@ start "Ferrum HTTPS gateway" /min powershell -NoProfile -ExecutionPolicy Bypass 
 set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on,show-menubar=off -full-screen"
 if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
 
-set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "Ferrum OS" -nic user,model=rtl8139 %DISPLAY_OPTS%"
+rem the data disk keeps your files between boots (created once, 16 MB)
+set "DATA=%IMAGES%\ferrum-data.img"
+if not exist "%DATA%" powershell -NoProfile -Command "$f=[IO.File]::Create($env:DATA); $f.SetLength(16MB); $f.Close()"
+set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "Ferrum OS" -nic user,model=rtl8139 -drive "format=raw,if=ide,index=1,file=%DATA%" %DISPLAY_OPTS%"
 
 echo ==^> Booting Ferrum OS...
 if /i "%~1"=="uefi" (

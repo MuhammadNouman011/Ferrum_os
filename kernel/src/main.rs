@@ -21,6 +21,7 @@ mod apps_daily;
 mod apps_games;
 mod apps_puzzle;
 mod image;
+mod ata;
 mod boot_screen;
 mod canvas;
 mod console;
@@ -157,7 +158,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         step_ok("Mouse", "PS/2 auxiliary port, IRQ 12");
     }
     fs::init();
-    step_ok("FerrumFS", format_args!("in-memory file system, {} files", fs::list().len()));
+    let disk = ata::init();
+    if disk == 0 {
+        step_ok("FerrumFS", format_args!("{} files in memory (no data disk: files last until power-off)", fs::list().len()));
+    } else {
+        let n = fs::load_from_disk();
+        step_ok("FerrumFS", format_args!("ATA data disk {} MB, {} saved files loaded", disk / 2048, n));
+    }
     boot_screen::progress(&layout, 55, 75);
 
     match net::init() {
@@ -199,6 +206,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // ---- start the processes -----------------------------------------------------
     task::spawn_kernel("desktop", 8, desktop::run);
     task::spawn_kernel("shell", 7, shell::run);
+    if ata::sectors() != 0 {
+        task::spawn_kernel("autosave", 4, fs::autosave);
+    }
     if net::UP.load(core::sync::atomic::Ordering::Relaxed) {
         task::spawn_kernel("netd", 6, net::daemon);
     }

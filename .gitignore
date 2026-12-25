@@ -1,6 +1,8 @@
 # build output; the ready-to-boot disk images are kept so Ferrum.bat works after a clone
 /target/*
 !/target/images/
+# your own files (the data disk) stay on your computer
+/target/images/ferrum-data.img
 
 # personal notes kept locally, not part of the public repository
 /project.docx

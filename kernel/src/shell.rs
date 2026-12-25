@@ -229,6 +229,19 @@ fn execute_one(line: &str) {
         "write" => write(&args, false),
         "append" => write(&args, true),
         "touch" => touch(&args),
+        "save" | "sync" => match { let t = interrupts::ticks(); fs::save_to_disk().map(|r| (r, interrupts::ticks() - t)) } {
+            Ok(((n, b), ms)) => tprintln!("saved {n} files ({b} bytes) to the data disk in {ms} ms"),
+            Err(e) => tcolor!(palette::ERR, "save: {e}\n"),
+        },
+        "disk" => {
+            let n = crate::ata::sectors();
+            if n == 0 {
+                tprintln!("no data disk attached");
+            } else {
+                tprintln!("ATA data disk: {} sectors ({} MB), slave drive on the primary IDE channel", n, n / 2048);
+                tprintln!("your files are saved there every 5 seconds and loaded at boot");
+            }
+        }
         "rm" => rm(&args),
         "echo" => tprintln!("{}", args.join(" ")),
         "crash" => run_program(&["crash"]),
@@ -340,11 +353,13 @@ fn help() {
     section("AI");
     item("ai <question>", "ask Ferrum AI, e.g. ai check my system (app: F4)");
     section("Desktop");
-    item("open <app>", "browser ai security network files monitor notes calc paint game settings");
+    item("open <app>", "browser ai security network files monitor notes calc paint games clock weather settings");
     item("theme <n>", "wallpaper theme: dunes, lake, northern, lavender, silk, ...");
-    section("Files (FerrumFS, in RAM)");
+    section("Files (FerrumFS, saved on the data disk)");
     item("ls / cat <f> / rm <f>", "list, show, delete files");
     item("write <f> <text>", "create or overwrite a file (append: add to it)");
+    item("save / disk", "save files to the disk now / show the disk");
+    item("cmd | grep <w>", "pipes: grep, head, tail, sort, uniq, wc; cmd > f saves output");
     section("Other");
     item("demo", "guided tour of every feature");
     item("clear, echo, reboot", "");
@@ -725,6 +740,7 @@ fn kernel_panic(args: &[&str]) {
 }
 
 fn reboot() {
+    let _ = fs::save_to_disk();
     tprintln!("rebooting...");
     task::sleep_ms(300);
     // SAFETY: 0xFE to the PS/2 controller pulses the CPU reset line.
@@ -732,6 +748,7 @@ fn reboot() {
 }
 
 fn shutdown() {
+    let _ = fs::save_to_disk();
     tprintln!("powering off...");
     task::sleep_ms(300);
     // SAFETY: ACPI power-off ports used by QEMU (and Bochs/older QEMU).
