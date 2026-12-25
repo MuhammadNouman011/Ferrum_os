@@ -54,6 +54,10 @@ fn user_slice(ptr: u64, len: u64) -> Option<&'static [u8]> {
     if len > 4096 || ptr < USER_START || ptr.checked_add(len)? > USER_END {
         return None;
     }
+    // a program from a file may pass any pointer: check it is really mapped
+    if !crate::memory::user_range_mapped(ptr, len) {
+        return None;
+    }
     // SAFETY: the range is inside user space; if it isn't mapped the CPU raises a
     // page fault in kernel mode, which is a kernel bug we would want to see.
     Some(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })

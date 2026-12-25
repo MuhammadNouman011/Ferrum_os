@@ -23,6 +23,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **A fluent boot animation:** the Fe logo fades in over a spinning loader, then the lock screen fades up (BIOS or UEFI)
 - **Preemptive multitasking** with live-switchable Round Robin and Priority (with aging) schedulers
 - **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
+- **A page table per process and an ELF loader:** `run primes.elf` loads a 64-bit ELF file from FerrumFS into a fresh address space; `vmmap <pid>` shows that process's pages, and two copies of `whereami.elf` show the same addresses backed by different memory
 - **Kernel shields:** a program that attacks kernel memory, runs a privileged instruction or fork-bombs the system is killed, and the kernel keeps running
 - **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
 - **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
@@ -181,7 +182,7 @@ TLS inside the kernel is out of scope, so `https://` requests go through one of 
 
 | Feature | How |
 |---|---|
-| Memory isolation | User programs run in ring 3; kernel pages are supervisor-only; data pages are non-executable |
+| Memory isolation | Every user process has its own page table; kernel pages are supervisor-only; data pages are non-executable; system calls check that user pointers are really mapped |
 | Shields | Faults from ring 3 kill only the offending process. Fork bombs are stopped at 12 processes per family |
 | Firewall | Rules block IP addresses or ports. Every incoming and outgoing frame is inspected |
 | Intrusion detection | Flags processes that use more than 70% CPU for 5 seconds, and spawn storms |
@@ -222,7 +223,7 @@ Built-in simulators with colour Gantt charts and comparisons:
 
 | Group | Commands |
 |---|---|
-| Processes | `ps` `run <prog> [&]` `progs` `kill <pid>` `sched [rr\|prio]` `nice <pid> <1-10>` |
+| Processes | `ps` `run <prog or file.elf> [&]` `progs` `vmmap <pid>` `elf <file>` `kill <pid>` `sched [rr\|prio]` `nice <pid> <1-10>` |
 | Shields | `crash` `hack` `bomb` |
 | System | `mem` `uptime` `fetch` `xray` `lspci` |
 | OS algorithms | `schedsim` `banker` `disksim` `memalloc` `pagesim` `pc` `philo` `rw` `deadlock` `sem` |
@@ -250,6 +251,8 @@ kernel/src/
   task.rs          processes, scheduler, context switch
   syscall.rs       system calls
   userprog.rs      ring 3 programs
+  elf.rs           ELF loader
+kernel/user/       assembly sources of primes.elf, fib.elf, whereami.elf (build.sh)
   semaphore.rs     semaphores, locks, deadlock detector
   net.rs           PCI, RTL8139 driver, TCP/IP glue, DNS, HTTP
   security.rs      SHA-256, ChaCha20, firewall, IDS, audit log
@@ -278,15 +281,14 @@ Ferrum.bat         Windows launcher
 
 - Single CPU core (no SMP)
 - FerrumFS has one folder and keeps every file in memory while Ferrum runs; the data disk is Ferrum's own format, not FAT32
-- User programs share one address space; the kernel is still protected from them
+- User programs are small static ELF files; there is no dynamic linking or C library yet
 - No TLS inside the kernel; HTTPS goes through the gateway helper or a proxy
 - Full pages need the gateway and Edge or Chrome on the host; Ferrum's own engine shows text, links and structure only
 - Search uses Wikipedia, since Google and DuckDuckGo block automated browsers
 
 ## Roadmap
 
-- A page table per process
-- An ELF loader for user programs
+- A small C library so user programs can be written in C
 - FAT32 on the data disk, and folders in FerrumFS
 - SMP (multiple cores)
 - A USB keyboard and mouse driver

@@ -128,7 +128,7 @@ fn read_line(history: &mut [String]) -> String {
 }
 
 const COMMANDS: &[&str] = &[
-    "help", "clear", "fetch", "ps", "kill", "run", "progs", "mem", "sched", "nice", "uptime", "ls", "cat", "write",
+    "help", "clear", "fetch", "ps", "kill", "run", "progs", "vmmap", "elf", "mem", "sched", "nice", "uptime", "ls", "cat", "write",
     "append", "touch", "rm", "echo", "crash", "hack", "bomb", "spin", "demo", "pc", "deadlock", "pagesim", "sem",
     "xray", "open", "theme", "panic", "reboot", "shutdown", "schedsim", "banker", "disksim", "memalloc", "philo", "rw",
     "ifconfig", "ping", "nslookup", "wget", "browse", "lspci", "portscan", "firewall", "sha256", "hash", "encrypt",
@@ -220,6 +220,8 @@ fn execute_one(line: &str) {
         "kill" => kill(&args),
         "run" => run_program(&args),
         "progs" => progs(),
+        "vmmap" => vmmap(&args),
+        "elf" => elf_info(&args),
         "mem" | "free" => mem(),
         "sched" => sched(&args),
         "nice" => nice(&args),
@@ -312,7 +314,9 @@ fn help() {
     section("Processes");
     item("ps", "list processes (pid, state, priority, CPU)");
     item("run <prog> [&]", "start a user-mode program (& = background)");
-    item("progs", "list built-in user programs");
+    item("progs", "list built-in user programs and ELF files");
+    item("vmmap <pid>", "show a process's own page table");
+    item("elf <file>", "show the segments of an ELF program");
     item("kill <pid>", "terminate a process");
     item("sched [rr|prio]", "show / switch the CPU scheduler live");
     item("nice <pid> <1-10>", "change a process priority");
@@ -472,8 +476,75 @@ fn kill(args: &[&str]) {
 
 fn progs() {
     for p in userprog::PROGRAMS {
-        tcolor!(palette::OK, "  {:<10}", p.name);
+        tcolor!(palette::OK, "  {:<14}", p.name);
         tprintln!("{}", p.about);
+    }
+    tcolor!(palette::DIM, "  ELF files (loaded from FerrumFS into their own address space):\n");
+    for (name, about) in [
+        ("primes.elf", "prints the primes below 200"),
+        ("fib.elf", "the first 40 Fibonacci numbers"),
+        ("whereami.elf", "shows its addresses; run two with & to see separate memory"),
+    ] {
+        tcolor!(palette::OK, "  {:<14}", name);
+        tprintln!("{}", about);
+    }
+}
+
+/// `vmmap <pid>`: the pages in a process's own page table.
+fn vmmap(args: &[&str]) {
+    // a pid, or the name of a running user process
+    let pid = args.first().and_then(|a| {
+        a.parse::<u32>().ok().or_else(|| {
+            task::with(|s| s.tasks.iter().find(|t| t.name == *a && t.cr3.is_some() && t.state != State::Dead).map(|t| t.pid))
+        })
+    });
+    let Some(pid) = pid else {
+        tprintln!("usage: vmmap <pid or name>   (a user process; see 'ps')");
+        return;
+    };
+    let Some((name, cr3)) = task::with(|s| s.tasks.iter().find(|t| t.pid == pid).map(|t| (t.name.clone(), t.cr3))) else {
+        tcolor!(palette::ERR, "vmmap: no process {pid}\n");
+        return;
+    };
+    let Some(l4) = cr3 else {
+        tprintln!("{pid} {name} is a kernel process: it uses the kernel's page table at {:#x}", memory::kernel_l4());
+        return;
+    };
+    tcolor!(palette::EMBER, "  {name} (pid {pid}) ");
+    tcolor!(palette::DIM, "own level-4 page table at physical {l4:#x}\n");
+    tcolor!(palette::DIM, "  virtual address        physical frame   access\n");
+    let pages = memory::user_pages(l4);
+    use x86_64::structures::paging::PageTableFlags as F;
+    for (va, pa, f) in pages.iter().take(40) {
+        let rwx = alloc::format!(
+            "r{}{}",
+            if f.contains(F::WRITABLE) { "w" } else { "-" },
+            if f.contains(F::NO_EXECUTE) { "-" } else { "x" }
+        );
+        let what = if *va >= task::USER_STACK_TOP - 0x10_0000 { "stack" } else if !f.contains(F::NO_EXECUTE) { "code" } else if f.contains(F::WRITABLE) { "data" } else { "read-only data" };
+        tprintln!("  {va:#018x}  ->  {pa:#010x}     {rwx}  {what}");
+    }
+    tcolor!(palette::DIM, "  {} pages mapped; the kernel half is shared with every process\n", pages.len());
+}
+
+/// `elf <file>`: what is inside an ELF program.
+fn elf_info(args: &[&str]) {
+    let Some(name) = args.first() else {
+        tprintln!("usage: elf <file.elf>");
+        return;
+    };
+    let Ok(bytes) = fs::read(name) else {
+        tcolor!(palette::ERR, "elf: no file '{name}'\n");
+        return;
+    };
+    match crate::elf::inspect(&bytes) {
+        Ok(info) => {
+            tcolor!(palette::EMBER, "  {name}: ELF64 x86-64 executable, entry {:#x}\n", info.entry);
+            for (va, mem, file, rwx) in info.segments {
+                tprintln!("  LOAD {va:#016x}  {mem:>6} bytes in memory, {file:>6} from the file  {}", core::str::from_utf8(&rwx).unwrap_or("?"));
+            }
+        }
+        Err(e) => tcolor!(palette::ERR, "elf: {}\n", e.text()),
     }
 }
 
@@ -483,18 +554,19 @@ fn run_program(args: &[&str]) {
         return;
     };
     let background = args.contains(&"&");
-    let Some(prog) = userprog::find(name) else {
-        tcolor!(palette::ERR, "run: unknown program '{name}'\n");
+    let started = if let Some(prog) = userprog::find(name) {
+        task::spawn_user(prog.name, (prog.code)(), 5).map_err(crate::elf::ElfError::Spawn)
+    } else if let Ok(bytes) = fs::read(name) {
+        // a program file: load it with the ELF loader
+        crate::elf::spawn(name.trim_end_matches(".elf"), &bytes, 5)
+    } else {
+        tcolor!(palette::ERR, "run: unknown program '{name}' (see 'progs', or run an .elf file)\n");
         return;
     };
-    let pid = match task::spawn_user(prog.name, (prog.code)(), 5) {
+    let pid = match started {
         Ok(pid) => pid,
-        Err(task::SpawnError::TooManyProcesses) => {
-            tcolor!(palette::ERR, "run: process table full\n");
-            return;
-        }
-        Err(task::SpawnError::OutOfMemory) => {
-            tcolor!(palette::ERR, "run: out of memory\n");
+        Err(e) => {
+            tcolor!(palette::ERR, "run: {}\n", e.text());
             return;
         }
     };

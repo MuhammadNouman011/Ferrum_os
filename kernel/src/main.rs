@@ -59,6 +59,7 @@ mod term;
 mod time;
 mod ui;
 mod userprog;
+mod elf;
 mod xray;
 
 use bootloader_api::config::{BootloaderConfig, Mapping};

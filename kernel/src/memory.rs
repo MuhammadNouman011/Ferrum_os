@@ -204,6 +204,7 @@ pub fn init(phys_offset: u64, regions: &MemoryRegions) {
     let table = unsafe { &mut *phys_to_virt(l4.start_address()).as_mut_ptr::<PageTable>() };
     // SAFETY: all physical memory is mapped at `phys_offset`.
     *MAPPER.lock() = Some(unsafe { OffsetPageTable::new(table, VirtAddr::new(phys_offset)) });
+    KERNEL_L4.store(l4.start_address().as_u64(), Ordering::Relaxed);
 }
 
 /// Maps `count` fresh zeroed pages starting at `start`.
@@ -282,4 +283,156 @@ pub fn make_user_accessible(start: VirtAddr, len: u64) {
         }
         x86_64::instructions::tlb::flush_all();
     })
+}
+
+// ---- address spaces: one page table per user process ---------------------------
+
+/// Index of the level-4 entry that holds user space (0x0000_1000_0000_0000).
+pub const USER_L4: usize = 32;
+
+static KERNEL_L4: AtomicU64 = AtomicU64::new(0);
+
+/// The page table the kernel booted with (used by kernel tasks).
+pub fn kernel_l4() -> u64 {
+    let k = KERNEL_L4.load(Ordering::Relaxed);
+    if k != 0 {
+        return k;
+    }
+    let (l4, _) = Cr3::read();
+    KERNEL_L4.store(l4.start_address().as_u64(), Ordering::Relaxed);
+    l4.start_address().as_u64()
+}
+
+fn table(phys: u64) -> &'static mut PageTable {
+    // SAFETY: page tables are frames reachable through the physical memory map.
+    unsafe { &mut *phys_to_virt(PhysAddr::new(phys)).as_mut_ptr::<PageTable>() }
+}
+
+/// Copies the kernel's half of the page table into a process table, so the kernel
+/// stays reachable after a switch (entries are shared, so this is cheap).
+pub fn sync_kernel(l4: u64) {
+    let k = table(kernel_l4());
+    let t = table(l4);
+    for i in 0..512 {
+        if i != USER_L4 {
+            t[i] = k[i].clone();
+        }
+    }
+}
+
+/// A new address space: the kernel's mappings and an empty user part.
+pub fn new_address_space() -> Option<u64> {
+    let frame = GlobalFrames.allocate_frame()?;
+    let l4 = frame.start_address().as_u64();
+    sync_kernel(l4);
+    table(l4)[USER_L4].set_unused();
+    Some(l4)
+}
+
+/// Maps `count` fresh zeroed pages at `start` in the address space `l4` and
+/// returns their frames (so the caller can fill them through the physical map).
+pub fn map_in(l4: u64, start: VirtAddr, count: u64, flags: PageTableFlags) -> Result<alloc::vec::Vec<PhysAddr>, ()> {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        // SAFETY: `l4` is a level-4 table we own; physical memory is mapped at the offset.
+        let mut mapper = unsafe { OffsetPageTable::new(table(l4), VirtAddr::new(PHYS_OFFSET.load(Ordering::Relaxed))) };
+        let first: Page<Size4KiB> = Page::containing_address(start);
+        let mut frames = alloc::vec::Vec::new();
+        for i in 0..count {
+            let frame = GlobalFrames.allocate_frame().ok_or(())?;
+            // the tables above the page must allow user access too
+            let parents = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+            // SAFETY: fresh frame, and the page is empty in this new address space.
+            unsafe {
+                mapper
+                    .map_to_with_table_flags(first + i, frame, flags, parents, &mut GlobalFrames)
+                    .map_err(|_| ())?
+                    .ignore()
+            };
+            frames.push(frame.start_address());
+        }
+        Ok(frames)
+    })
+}
+
+/// Every mapped user page of an address space: (virtual, physical, flags).
+pub fn user_pages(l4: u64) -> alloc::vec::Vec<(u64, u64, PageTableFlags)> {
+    let mut out = alloc::vec::Vec::new();
+    let e4 = &table(l4)[USER_L4];
+    if e4.is_unused() {
+        return out;
+    }
+    for (i3, e3) in table(e4.addr().as_u64()).iter().enumerate() {
+        if e3.is_unused() || e3.flags().contains(PageTableFlags::HUGE_PAGE) {
+            continue;
+        }
+        for (i2, e2) in table(e3.addr().as_u64()).iter().enumerate() {
+            if e2.is_unused() || e2.flags().contains(PageTableFlags::HUGE_PAGE) {
+                continue;
+            }
+            for (i1, e1) in table(e2.addr().as_u64()).iter().enumerate() {
+                if !e1.is_unused() {
+                    let va = (USER_L4 as u64) << 39 | (i3 as u64) << 30 | (i2 as u64) << 21 | (i1 as u64) << 12;
+                    out.push((va, e1.addr().as_u64(), e1.flags()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Is [ptr, ptr+len) mapped for user access in the active address space?
+pub fn user_range_mapped(ptr: u64, len: u64) -> bool {
+    let (l4, _) = Cr3::read();
+    let l4 = l4.start_address().as_u64();
+    let first = ptr & !0xfff;
+    let last = (ptr + len.max(1) - 1) & !0xfff;
+    let mut page = first;
+    while page <= last {
+        let (i4, i3, i2, i1) = ((page >> 39) & 511, (page >> 30) & 511, (page >> 21) & 511, (page >> 12) & 511);
+        let mut t = l4;
+        for idx in [i4, i3, i2] {
+            let e = &table(t)[idx as usize];
+            if e.is_unused() || !e.flags().contains(PageTableFlags::USER_ACCESSIBLE) || e.flags().contains(PageTableFlags::HUGE_PAGE) {
+                return false;
+            }
+            t = e.addr().as_u64();
+        }
+        let e = &table(t)[i1 as usize];
+        if e.is_unused() || !e.flags().contains(PageTableFlags::USER_ACCESSIBLE) {
+            return false;
+        }
+        page += FRAME_SIZE;
+    }
+    true
+}
+
+/// Frees an address space: every user page, the tables under it, and the table itself.
+/// Must not be the active one.
+pub fn free_address_space(l4: u64) {
+    let free = |p: u64| free_frame(PhysFrame::containing_address(PhysAddr::new(p)));
+    let e4 = table(l4)[USER_L4].clone();
+    if !e4.is_unused() {
+        let l3 = e4.addr().as_u64();
+        for e3 in table(l3).iter() {
+            if e3.is_unused() {
+                continue;
+            }
+            let l2 = e3.addr().as_u64();
+            for e2 in table(l2).iter() {
+                if e2.is_unused() {
+                    continue;
+                }
+                let l1 = e2.addr().as_u64();
+                for e1 in table(l1).iter() {
+                    if !e1.is_unused() {
+                        free(e1.addr().as_u64());
+                    }
+                }
+                free(l1);
+            }
+            free(l2);
+        }
+        free(l3);
+    }
+    free(l4);
 }

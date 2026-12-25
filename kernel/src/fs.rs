@@ -66,6 +66,10 @@ pub fn init() {
     for (name, text) in seed {
         files.push(File { name: String::from(*name), data: Vec::from(text.as_bytes()), modified: 0, builtin: true });
     }
+    // user programs in ELF format, for `run primes.elf`
+    for (name, data) in crate::elf::BUILTIN {
+        files.push(File { name: String::from(name), data: Vec::from(data), modified: 0, builtin: true });
+    }
     // the scenic wallpapers, so the Files app has pictures to show
     for t in crate::ui::THEMES.iter() {
         if let Some((full, _)) = t.photo {

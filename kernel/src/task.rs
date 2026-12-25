@@ -17,8 +17,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
-use x86_64::structures::paging::PageTableFlags;
-use x86_64::VirtAddr;
+use x86_64::registers::control::Cr3;
+use x86_64::structures::paging::{PageTableFlags, PhysFrame};
+use x86_64::{PhysAddr, VirtAddr};
 
 /// 256 KB: decoding a JPEG inside an app needs more than 64 KB
 const KSTACK_SIZE: usize = 256 * 1024;
@@ -27,11 +28,13 @@ pub const MAX_PROCS: usize = 64;
 /// Ticks of history kept for the X-Ray scheduler timeline.
 pub const HISTORY: usize = 600;
 
-/// Where user-mode programs live: each process gets its own 1 MiB slot.
-const USER_BASE: u64 = 0x0000_1000_0000_0000;
-const USER_SLOT: u64 = 0x10_0000;
+/// Where user-mode programs live. Every user process has its own page table, so
+/// they all see their code at the same address but on different physical frames.
+pub const USER_BASE: u64 = 0x0000_1000_0000_0000;
 const USER_CODE_PAGES: u64 = 4;
 const USER_STACK_PAGES: u64 = 8;
+/// the user stack ends here (1 GiB into user space)
+pub const USER_STACK_TOP: u64 = USER_BASE + 0x4000_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -92,7 +95,8 @@ pub struct Task {
     waited: u64,
     rsp: u64,
     kstack: Option<Box<[u8]>>,
-    user_slot: Option<u64>,
+    /// physical address of the process's own level-4 page table (user processes)
+    pub cr3: Option<u64>,
 }
 
 impl Task {
@@ -114,8 +118,6 @@ pub struct Scheduler {
     /// pid that ran on each of the last HISTORY ticks (ring buffer)
     pub history: [u32; HISTORY],
     pub history_pos: usize,
-    free_slots: Vec<u64>,
-    next_slot: u64,
 }
 
 impl Scheduler {
@@ -206,7 +208,7 @@ pub fn init() {
         waited: 0,
         rsp: 0,
         kstack: None,
-        user_slot: None,
+        cr3: None,
     };
     *SCHED.lock() = Some(Scheduler {
         tasks: alloc::vec![idle],
@@ -217,8 +219,6 @@ pub fn init() {
         switches: 0,
         history: [0; HISTORY],
         history_pos: 0,
-        free_slots: Vec::new(),
-        next_slot: 0,
     });
 }
 
@@ -276,7 +276,7 @@ fn new_task(s: &mut Scheduler, name: &str, priority: u8, mode: Mode, parent: u32
         waited: 0,
         rsp: 0,
         kstack: Some(alloc::vec![0u8; KSTACK_SIZE].into_boxed_slice()),
-        user_slot: None,
+        cr3: None,
     }
 }
 
@@ -331,51 +331,86 @@ pub fn spawn_user(name: &str, code: &[u8], priority: u8) -> Result<u32, SpawnErr
 }
 
 fn spawn_user_from(name: &str, code: &[u8], priority: u8, parent: Option<u32>) -> Result<u32, SpawnError> {
-    // Reserve a slot and create the task without touching page tables yet.
-    let (slot, mut t) = with(|s| {
+    let seg = Segment {
+        vaddr: USER_BASE,
+        data: code,
+        mem: USER_CODE_PAGES * memory::FRAME_SIZE,
+        flags: PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE,
+    };
+    spawn_image(name, &[seg], USER_BASE, priority, parent)
+}
+
+/// One piece of a program image: copied to `vaddr`, `mem` bytes long in memory.
+pub struct Segment<'a> {
+    pub vaddr: u64,
+    pub data: &'a [u8],
+    pub mem: u64,
+    pub flags: PageTableFlags,
+}
+
+/// Starts a user process from segments in a fresh address space of its own.
+pub fn spawn_image(name: &str, segs: &[Segment], entry: u64, priority: u8, parent: Option<u32>) -> Result<u32, SpawnError> {
+    let mut t = with(|s| {
         if s.tasks.iter().filter(|t| t.state != State::Dead).count() >= MAX_PROCS {
             return Err(SpawnError::TooManyProcesses);
         }
-        let slot = s.free_slots.pop().unwrap_or_else(|| {
-            let n = s.next_slot;
-            s.next_slot += 1;
-            n
-        });
         let parent = parent.unwrap_or(s.tasks[s.current].pid);
-        Ok((slot, new_task(s, name, priority, Mode::User, parent)))
+        Ok(new_task(s, name, priority, Mode::User, parent))
     })?;
-
-    let base = USER_BASE + slot * USER_SLOT;
-    let code_flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    let l4 = memory::new_address_space().ok_or(SpawnError::OutOfMemory)?;
+    let fail = || {
+        memory::free_address_space(l4);
+        SpawnError::OutOfMemory
+    };
+    // pages already mapped for this process: (page address, frame)
+    let mut pages: Vec<(u64, PhysAddr)> = Vec::new();
+    for seg in segs {
+        let start = seg.vaddr & !0xfff;
+        let end = (seg.vaddr + seg.mem.max(seg.data.len() as u64)).div_ceil(memory::FRAME_SIZE) * memory::FRAME_SIZE;
+        let mut va = start;
+        while va < end {
+            if !pages.iter().any(|p| p.0 == va) {
+                let f = memory::map_in(l4, VirtAddr::new(va), 1, seg.flags).map_err(|_| fail())?;
+                pages.push((va, f[0]));
+            }
+            va += memory::FRAME_SIZE;
+        }
+        // copy the bytes through the physical memory map (the pages may be read-only)
+        for (k, chunk) in seg.data.chunks(64).enumerate() {
+            let at = seg.vaddr + k as u64 * 64;
+            let mut off = 0;
+            while off < chunk.len() {
+                let a = at + off as u64;
+                let page = pages.iter().find(|p| p.0 == a & !0xfff).map(|p| p.1).ok_or_else(fail)?;
+                let n = (chunk.len() - off).min((memory::FRAME_SIZE - (a & 0xfff)) as usize);
+                // SAFETY: the frame belongs to this new process only.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        chunk[off..].as_ptr(),
+                        memory::phys_to_virt(page + (a & 0xfff)).as_mut_ptr::<u8>(),
+                        n,
+                    )
+                };
+                off += n;
+            }
+        }
+    }
     let stack_flags = PageTableFlags::PRESENT
         | PageTableFlags::WRITABLE
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE;
-    let stack_base = base + USER_SLOT - USER_STACK_PAGES * memory::FRAME_SIZE;
-
-    // Map the code writable first so we can copy into it, then drop WRITABLE.
-    let rw = code_flags | PageTableFlags::WRITABLE;
-    if memory::map_range(VirtAddr::new(base), USER_CODE_PAGES, rw).is_err()
-        || memory::map_range(VirtAddr::new(stack_base), USER_STACK_PAGES, stack_flags).is_err()
-    {
-        release_user_memory(slot);
-        with(|s| s.free_slots.push(slot));
-        return Err(SpawnError::OutOfMemory);
-    }
-    let len = code.len().min((USER_CODE_PAGES * memory::FRAME_SIZE) as usize);
-    // SAFETY: we just mapped these pages for this process.
-    unsafe { core::ptr::copy_nonoverlapping(code.as_ptr(), base as *mut u8, len) };
-    memory::set_flags(VirtAddr::new(base), USER_CODE_PAGES, code_flags);
+    memory::map_in(l4, VirtAddr::new(USER_STACK_TOP - USER_STACK_PAGES * memory::FRAME_SIZE), USER_STACK_PAGES, stack_flags)
+        .map_err(|_| fail())?;
 
     let sel = gdt::selectors();
-    t.user_slot = Some(slot);
+    t.cr3 = Some(l4);
     push_frame(
         &mut t,
         Frame {
-            rip: base,
+            rip: entry,
             cs: sel.user_code.0 as u64 | 3,
             rflags: 0x202,
-            rsp: base + USER_SLOT - 8,
+            rsp: USER_STACK_TOP - 8,
             ss: sel.user_data.0 as u64 | 3,
             ..Frame::default()
         },
@@ -385,13 +420,6 @@ fn spawn_user_from(name: &str, code: &[u8], priority: u8, parent: Option<u32>) -
         s.tasks.push(t);
         pid
     }))
-}
-
-fn release_user_memory(slot: u64) {
-    let base = USER_BASE + slot * USER_SLOT;
-    memory::unmap_range(VirtAddr::new(base), USER_CODE_PAGES);
-    let stack_base = base + USER_SLOT - USER_STACK_PAGES * memory::FRAME_SIZE;
-    memory::unmap_range(VirtAddr::new(stack_base), USER_STACK_PAGES);
 }
 
 // ---- the fork-bomb shield ---------------------------------------------------------
@@ -641,6 +669,16 @@ fn switch(s: &mut Scheduler) -> u64 {
     if t.kstack.is_some() {
         gdt::set_kernel_stack(VirtAddr::new(t.kstack_top()));
     }
+    // each user process runs on its own page table; kernel tasks use the kernel's
+    let want = t.cr3.unwrap_or_else(memory::kernel_l4);
+    let (now, flags) = Cr3::read();
+    if now.start_address().as_u64() != want {
+        if t.cr3.is_some() {
+            memory::sync_kernel(want);
+        }
+        // SAFETY: the table maps the kernel exactly like the one in use now.
+        unsafe { Cr3::write(PhysFrame::containing_address(PhysAddr::new(want)), flags) };
+    }
     let rsp = t.rsp;
     reap(s);
     rsp
@@ -654,10 +692,10 @@ fn reap(s: &mut Scheduler) {
         let t = &s.tasks[i];
         // Safe inside the interrupt: the heap lock is never held while interrupts are on.
         if t.state == State::Dead && t.pid != current_pid && t.pid != 0 {
-            if let Some(slot) = t.user_slot {
-                // Page-table edits must not happen inside the timer interrupt
-                // while someone else may hold the mapper lock; defer them.
-                PENDING_SLOTS.lock().push(slot);
+            if let Some(l4) = t.cr3 {
+                // Freeing frames must not happen inside the timer interrupt
+                // while someone else may hold the frame lock; defer it.
+                PENDING_SPACES.lock().push(l4);
             }
             let removed = s.tasks.remove(i);
             DEAD_LOG.lock().push_front((removed.pid, removed.name, removed.exit_reason));
@@ -675,16 +713,15 @@ fn reap(s: &mut Scheduler) {
 
 /// Recently finished processes: (pid, name, reason).
 pub static DEAD_LOG: Mutex<VecDeque<(u32, String, Option<String>)>> = Mutex::new(VecDeque::new());
-static PENDING_SLOTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static PENDING_SPACES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Frees memory of finished user processes. Runs in a normal kernel process.
 pub fn cleanup() {
-    let slots: Vec<u64> = x86_64::instructions::interrupts::without_interrupts(|| {
-        core::mem::take(&mut *PENDING_SLOTS.lock())
+    let spaces: Vec<u64> = x86_64::instructions::interrupts::without_interrupts(|| {
+        core::mem::take(&mut *PENDING_SPACES.lock())
     });
-    for slot in slots {
-        release_user_memory(slot);
-        with(|s| s.free_slots.push(slot));
+    for l4 in spaces {
+        memory::free_address_space(l4);
     }
 }
 
