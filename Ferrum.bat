@@ -37,6 +37,16 @@ if errorlevel 1 (
 )
 
 :boot
+REM A Ferrum already running? Then this one is the second: it gets its own web
+REM port and works on a throw-away copy of the disks (-snapshot), so the two can chat.
+set "WEBPORT=8080"
+set "EXTRA="
+set "NAME=Ferrum OS"
+tasklist /fi "imagename eq qemu-system-x86_64.exe" 2>nul | find /i "qemu-system" >nul && (
+    set "WEBPORT=8081"
+    set "EXTRA=-snapshot"
+    set "NAME=Ferrum OS 2"
+)
 REM HTTPS helper for Ferrum Browser (runs minimised, exits when closed)
 start "Ferrum HTTPS gateway" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "%~dp0gateway.ps1"
 
@@ -46,7 +56,7 @@ if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
 rem the data disk keeps your files between boots (created once, 16 MB)
 set "DATA=%IMAGES%\ferrum-data.img"
 if not exist "%DATA%" powershell -NoProfile -Command "$f=[IO.File]::Create($env:DATA); $f.SetLength(16MB); $f.Close()"
-set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "Ferrum OS" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:8080-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 %DISPLAY_OPTS%"
+set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "%NAME%" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:%WEBPORT%-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 %EXTRA% %DISPLAY_OPTS%"
 
 echo ==^> Booting Ferrum OS...
 if /i "%~1"=="uefi" (
@@ -57,5 +67,6 @@ if /i "%~1"=="uefi" (
     "%QEMU%" %COMMON% -drive "format=raw,file=%IMAGES%\ferrum-bios.img"
 )
 
-REM stop the gateway when Ferrum shuts down
+REM stop the gateway when the last Ferrum shuts down
+tasklist /fi "imagename eq qemu-system-x86_64.exe" 2>nul | find /i "qemu-system" >nul && exit /b 0
 taskkill /fi "WINDOWTITLE eq Ferrum HTTPS gateway*" /f >nul 2>&1

@@ -27,6 +27,7 @@ mod httpd;
 mod apps_chess;
 mod ac97;
 mod apps_music;
+mod apps_chat;
 mod boot_screen;
 mod canvas;
 mod console;
@@ -223,6 +224,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         task::spawn_kernel("netd", 6, net::daemon);
         task::spawn_kernel("weatherd", 4, apps_daily::weather_daemon);
         task::spawn_kernel("httpd", 5, httpd::daemon);
+        task::spawn_kernel("chatd", 4, apps_chat::daemon);
         if ac97::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
             task::spawn_kernel("audiod", 9, ac97::daemon);
         }

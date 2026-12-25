@@ -127,10 +127,11 @@ pub enum AppKind {
     Security,
     Network,
     Music,
+    Chat,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 18] = [
+    pub const ALL: [AppKind; 19] = [
         AppKind::Files,
         AppKind::Browser,
         AppKind::Assistant,
@@ -138,6 +139,7 @@ impl AppKind {
         AppKind::Weather,
         AppKind::Clock,
         AppKind::Music,
+        AppKind::Chat,
         AppKind::Notes,
         AppKind::Calculator,
         AppKind::Paint,
@@ -171,6 +173,7 @@ impl AppKind {
             AppKind::Security => "Security Center",
             AppKind::Network => "Network",
             AppKind::Music => "Music",
+            AppKind::Chat => "Chat",
         }
     }
 
@@ -195,6 +198,7 @@ impl AppKind {
             "security" | "firewall" => AppKind::Security,
             "network" | "net" => AppKind::Network,
             "music" | "player" | "songs" => AppKind::Music,
+            "chat" | "messages" => AppKind::Chat,
             _ => return None,
         })
     }
@@ -219,6 +223,7 @@ impl AppKind {
             AppKind::Security => Icon::Security,
             AppKind::Network => Icon::Network,
             AppKind::Music => Icon::Music,
+            AppKind::Chat => Icon::Chat,
         }
     }
 }

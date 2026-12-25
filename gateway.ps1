@@ -28,6 +28,26 @@ try {
 }
 Write-Host "Ferrum HTTPS gateway listening on port $port (close this window to stop it)" -ForegroundColor DarkYellow
 
+# chat room shared by every Ferrum and by http://localhost:8090/chat
+$chat = New-Object System.Collections.ArrayList
+$chatId = 0
+$chatPage = @'
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Ferrum Chat</title>
+<style>body{font-family:Segoe UI,system-ui,sans-serif;background:#16181d;color:#e8e6e3;margin:0;display:flex;flex-direction:column;height:100vh}
+header{padding:16px 24px;background:#1f232b;font-size:18px;font-weight:600}header span{color:#9aa1b2;font-weight:400;font-size:13px;margin-left:10px}
+#log{flex:1;overflow:auto;padding:16px 24px}.m{margin:8px 0;max-width:640px}.m b{color:#ffa552;margin-right:8px}.m i{color:#7d8496;font-style:normal;font-size:12px;margin-left:8px}
+form{display:flex;gap:8px;padding:14px 24px;background:#1f232b}input{background:#2a2f3a;border:1px solid #3a4150;color:#fff;border-radius:8px;padding:10px;font-size:15px}
+#t{flex:1}button{background:#ffa552;border:0;border-radius:8px;padding:0 20px;font-weight:600;cursor:pointer}</style></head><body>
+<header>Ferrum Chat<span>everyone on this PC: every running Ferrum and this page</span></header><div id="log"></div>
+<form onsubmit="send();return false"><input id="n" value="Windows" size="10" aria-label="Your name"><input id="t" placeholder="Type a message" aria-label="Message" autofocus><button>Send</button></form>
+<script>let since=0;const log=document.getElementById('log');
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+async function poll(){try{const r=await fetch('/chat/poll?since='+since);const t=await r.text();for(const l of t.split('\n')){if(!l)continue;const [id,time,name,text]=l.split('\t');since=Math.max(since,+id);
+log.insertAdjacentHTML('beforeend','<div class="m"><b>'+esc(name)+'</b>'+esc(text)+'<i>'+time+'</i></div>');log.scrollTop=log.scrollHeight}}catch(e){}setTimeout(poll,1000)}
+function send(){const t=document.getElementById('t');if(!t.value.trim())return;fetch('/chat/send?name='+encodeURIComponent(document.getElementById('n').value)+'&text='+encodeURIComponent(t.value));t.value=''}
+poll()</script></body></html>
+'@
+
 $agent = "Mozilla/5.0 (compatible; FerrumBrowser/0.1; +https://github.com/MuhammadNouman011/Ferrum_os)"
 
 function Send-Text($ctx, [int]$status, [string]$contentType, [string]$body, [string]$finalUrl) {
@@ -76,6 +96,31 @@ while ($listener.IsListening) {
             Write-Host "  page renderer: $($_.Exception.Message)" -ForegroundColor Red
             try { Send-Text $ctx 503 "text/plain" ("Renderer error: " + $_.Exception.Message) $null } catch {}
         }
+        continue
+    }
+    # ---- chat relay: every Ferrum (and a browser on this PC) shares one room ----
+    $path = $ctx.Request.Url.AbsolutePath
+    if ($path -eq "/chat/send") {
+        $name = [string]$ctx.Request.QueryString["name"]
+        $text = [string]$ctx.Request.QueryString["text"]
+        if ($text.Trim()) {
+            $script:chatId++
+            $clean = { param($v, $n) ($v -replace "[\t\r\n]", " ").Trim().Substring(0, [Math]::Min($n, ($v -replace "[\t\r\n]", " ").Trim().Length)) }
+            $script:chat.Add([pscustomobject]@{ id = $script:chatId; time = (Get-Date -Format "HH:mm"); name = (& $clean $name 24); text = (& $clean $text 300) })
+            while ($script:chat.Count -gt 200) { $script:chat.RemoveAt(0) }
+        }
+        Send-Text $ctx 200 "text/plain" "$script:chatId" $null
+        continue
+    }
+    if ($path -eq "/chat/poll") {
+        $since = 0; [void][int]::TryParse([string]$ctx.Request.QueryString["since"], [ref]$since)
+        if ($since -gt $script:chatId) { $since = 0 }   # the gateway restarted
+        $lines = ($script:chat | Where-Object { $_.id -gt $since } | ForEach-Object { "$($_.id)`t$($_.time)`t$($_.name)`t$($_.text)" }) -join "`n"
+        Send-Text $ctx 200 "text/plain; charset=utf-8" $lines $null
+        continue
+    }
+    if ($path -eq "/chat") {
+        Send-Text $ctx 200 "text/html; charset=utf-8" $chatPage $null
         continue
     }
     if ($ctx.Request.Url.AbsolutePath -eq "/ai") {

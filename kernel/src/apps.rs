@@ -30,6 +30,7 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Games => (1080, 820),
         AppKind::Clock => (760, 470),
         AppKind::Music => (900, 600),
+        AppKind::Chat => (760, 600),
         AppKind::Weather => (820, 560),
         AppKind::Settings => (800, 620),
         AppKind::About => (480, 340),
@@ -56,6 +57,7 @@ pub enum App {
     Games(Games),
     Clock(Clock),
     Music(crate::apps_music::Music),
+    Chat(crate::apps_chat::Chat),
     Weather(Weather),
     Settings(Settings),
     About,
@@ -79,6 +81,7 @@ impl App {
             AppKind::Games => App::Games(Games::new()),
             AppKind::Clock => App::Clock(Clock::new()),
             AppKind::Music => App::Music(crate::apps_music::Music::new()),
+            AppKind::Chat => App::Chat(crate::apps_chat::Chat::new()),
             AppKind::Weather => App::Weather(Weather::new()),
             AppKind::Settings => App::Settings(Settings::new()),
             AppKind::About => App::About,
@@ -106,6 +109,7 @@ impl App {
             App::Games(g) => g.playing(),
             App::Clock(k) => k.is_busy(),
             App::Music(m) => m.is_busy(),
+            App::Chat(m) => m.is_busy(),
             App::Weather(w) => w.is_busy(),
             _ => false,
         }
@@ -133,6 +137,7 @@ impl App {
             App::Games(g) => g.render(c),
             App::Clock(k) => k.render(c),
             App::Music(m) => m.render(c),
+            App::Chat(m) => m.render(c),
             App::Weather(w) => w.render(c),
             App::Settings(s) => s.render(c),
             App::About => about(c),
@@ -151,6 +156,7 @@ impl App {
             App::Games(g) => g.on_key(key),
             App::Clock(k) => k.on_key(key),
             App::Music(m) => m.on_key(key),
+            App::Chat(m) => m.on_key(key),
             App::Weather(w) => w.on_key(key),
             App::Calculator(k) => k.on_key(key),
             App::Files(f) => f.on_key(key),
@@ -187,6 +193,7 @@ impl App {
         match self {
             App::Browser(b) => b.scroll_by(steps as isize * 90),
             App::Assistant(a) => a.on_wheel(steps),
+            App::Chat(m) => m.on_wheel(steps),
             App::Files(_) | App::TaskManager(_) => {
                 let key = if steps > 0 { Key::Down } else { Key::Up };
                 for _ in 0..steps.unsigned_abs().min(8) {
