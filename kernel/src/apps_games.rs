@@ -15,6 +15,7 @@ use crate::apps::{soft_glow, Game as Ember};
 use crate::apps_arcade::{rock, Comet, Snake};
 use crate::apps_breaker::Breaker;
 use crate::apps_puzzle::{Merge, Mine, Sudoku};
+use crate::apps_chess::Chess;
 use crate::canvas::Canvas;
 use crate::font::{self, Weight};
 use crate::gfx::Color;
@@ -81,6 +82,7 @@ enum Play {
     Merge(Merge),
     Sudoku(Sudoku),
     Mine(Mine),
+    Chess(Chess),
 }
 
 struct Info {
@@ -93,7 +95,7 @@ struct Info {
     bottom: u32,
 }
 
-pub const COUNT: usize = 9;
+pub const COUNT: usize = 10;
 
 const INFO: [Info; COUNT] = [
     Info { name: "Ember Catch", about: "Catch falling embers, dodge the water", icon: Some(Icon::Ember), top: 0x3a1430, bottom: 0xb4451f },
@@ -105,6 +107,7 @@ const INFO: [Info; COUNT] = [
     Info { name: "Ingot Merge", about: "Slide and join tiles until one glows white", icon: None, top: 0x2a1c1c, bottom: 0x8a3a1c },
     Info { name: "Sudoku", about: "Fill the grid: 1 to 9 in every row, column and box", icon: None, top: 0x123038, bottom: 0x2f6a66 },
     Info { name: "Deep Mine", about: "Open every safe cell; the numbers are your guide", icon: None, top: 0x231a14, bottom: 0x6e5c4e },
+    Info { name: "Chess", about: "Play white against the computer, three levels", icon: None, top: 0x2a1f18, bottom: 0x6b4a32 },
 ];
 
 pub struct Games {
@@ -141,22 +144,25 @@ impl Games {
             5 => Play::Memory(Memory::new()),
             6 => Play::Merge(Merge::new()),
             7 => Play::Sudoku(Sudoku::new()),
-            _ => Play::Mine(Mine::new()),
+            8 => Play::Mine(Mine::new()),
+            _ => Play::Chess(Chess::new()),
         });
         self.active = Some(i);
     }
 
     fn card(&self, i: usize) -> (isize, isize, usize, usize) {
         let (pad, gap, top) = (32usize, 20usize, 92usize);
-        let w = (self.w.saturating_sub(2 * pad + 2 * gap) / 3).max(120);
-        let h = (self.h.saturating_sub(top + pad + 2 * gap) / 3).clamp(130, 300);
-        ((pad + (i % 3) * (w + gap)) as isize, (top + (i / 3) * (h + gap)) as isize, w, h)
+        let w = (self.w.saturating_sub(2 * pad + 4 * gap) / 5).max(120);
+        let h = (self.h.saturating_sub(top + pad + gap) / 2).clamp(130, 340);
+        ((pad + (i % 5) * (w + gap)) as isize, (top + (i / 5) * (h + gap)) as isize, w, h)
     }
 
     pub fn on_key(&mut self, key: Key) {
         let Some(i) = self.active else {
             if let Key::Char(d @ '1'..='9') = key {
                 self.start(d as usize - '1' as usize);
+            } else if key == Key::Char('0') {
+                self.start(9);
             }
             return;
         };
@@ -204,6 +210,7 @@ impl Games {
             Some(Play::Merge(g)) => g.on_click(x, y, self.w),
             Some(Play::Sudoku(g)) => g.on_click(x, y),
             Some(Play::Mine(g)) => g.on_click(x, y),
+            Some(Play::Chess(g)) => g.on_click(x, y),
             None => {}
         }
     }
@@ -241,6 +248,7 @@ impl Games {
             Some(Play::Merge(g)) => g.render(s),
             Some(Play::Sudoku(g)) => g.render(s),
             Some(Play::Mine(g)) => g.render(s),
+            Some(Play::Chess(g)) => g.render(s),
             None => {}
         }
         ui::PTR_X.store(mx, Ordering::Relaxed);
@@ -269,6 +277,7 @@ impl Games {
             Play::Merge(g) => g.best,
             Play::Sudoku(g) => return (g.solved > 0).then(|| format!("Solved {}", g.solved)),
             Play::Mine(g) => return g.best.map(|t| format!("Best {}:{:02}", t / 60000, t / 1000 % 60)),
+            Play::Chess(g) => return (g.wins != [0, 0]).then(|| format!("You {}   Computer {}", g.wins[0], g.wins[1])),
         };
         (best > 0).then(|| format!("Best {best}"))
     }
@@ -393,6 +402,21 @@ fn paint_card(c: &mut Canvas, i: usize, g: &Info, w: usize, h: usize) {
                     c.fill_rect(x + cell * 4 / 10, y + cell / 4, 2, (cell / 2) as usize, ui::WHITE);
                     c.rrect(x + cell * 4 / 10 + 2, y + cell / 4, (cell / 3) as usize, (cell / 5) as usize, 1, Color::hex(0xff6a4a), 255);
                 }
+            }
+            return;
+        }
+        9 => {
+            let cell = (hi / 5).min(wi / 7).max(8);
+            let ox = (wi - 6 * cell) / 2;
+            let oy = (hi - 4 * cell) / 2;
+            for r in 0..4 {
+                for f in 0..6 {
+                    let col = if (r + f) % 2 == 0 { 0xefdcc0 } else { 0xb07a52 };
+                    c.fill_rect(ox + f * cell, oy + r * cell, cell as usize, cell as usize, Color::hex(col));
+                }
+            }
+            for (f, r, v) in [(1isize, 2isize, 6i8), (2, 1, -5), (3, 2, 2), (4, 1, -6), (2, 3, 1), (4, 3, 4)] {
+                crate::apps_chess::draw_piece(c, ox + f * cell, oy + r * cell, cell, v);
             }
             return;
         }

@@ -24,6 +24,7 @@ mod image;
 mod ata;
 mod apps_editor;
 mod httpd;
+mod apps_chess;
 mod boot_screen;
 mod canvas;
 mod console;
