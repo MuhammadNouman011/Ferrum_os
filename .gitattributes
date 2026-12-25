@@ -1,0 +1,5 @@
+*.sh text eol=lf
+kernel/user/*.s text eol=lf
+kernel/user/*.inc text eol=lf
+kernel/user/*.ld text eol=lf
+kernel/user/*.elf binary
