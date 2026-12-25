@@ -39,7 +39,8 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Music:** an AC97 sound card driver written from scratch (DMA ring of 32 buffers) and a Music app that plays built-in songs from a small synthesizer and 16-bit `.wav` files
 - **Chat between Ferrums:** run `Ferrum.bat` twice and open Chat in both; a browser on the host can join at `http://localhost:8090/chat` (the gateway keeps the room)
 - **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
-- **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, do not disturb, sound, brightness), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
+- **Light mode:** Quick settings or `theme light` turns windows, the taskbar, Start and Quick settings light; the pixels' lightness is flipped while hue and icons keep their colours
+- **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, light mode, do not disturb, sound, brightness, screenshot), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
 - **Shell pipes:** `ps | grep shell`, `help | wc`, `ls > list.txt`
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live

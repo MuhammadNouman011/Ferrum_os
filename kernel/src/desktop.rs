@@ -95,7 +95,7 @@ pub static BRIGHTNESS: core::sync::atomic::AtomicU8 = core::sync::atomic::Atomic
 /// the taskbar area with the network and shield icons, left of the clock
 const QUICK_W: isize = 76;
 const QUICK_PW: usize = 372;
-const QUICK_PH: usize = 268;
+const QUICK_PH: usize = 350;
 
 pub fn notify(title: &str, detail: &str) {
     if DO_NOT_DISTURB.load(Ordering::Relaxed) {
@@ -201,6 +201,12 @@ impl AppKind {
             "chat" | "messages" => AppKind::Chat,
             _ => return None,
         })
+    }
+
+    /// Apps drawn light in light mode. Games, Paint, the browser, Weather and Music
+    /// are mostly pictures and keep their own colours.
+    pub fn lightable(self) -> bool {
+        !matches!(self, AppKind::Games | AppKind::Paint | AppKind::Browser | AppKind::Weather | AppKind::Music)
     }
 
     pub fn icon(self) -> Icon {
@@ -1163,14 +1169,26 @@ impl Desktop {
             if Some(i) == under {
                 ui::set_pointer(mx - w.x, my - w.y - TITLE_H as isize, down);
             }
+            let lit = w.kind.lightable();
+            if lit {
+                ui::begin_light(&w.content);
+            }
             w.app.render(&mut w.content, focused);
+            if lit {
+                let (cw, ch) = (w.content.w, w.content.h);
+                ui::end_light(&mut w.content, 0, 0, cw, ch, 0, None);
+            }
             ui::clear_pointer();
             t = perf_add(2, t);
             let age = interrupts::ticks().saturating_sub(self.windows[i].born);
             if age < ANIM_MS {
                 draw_window_animated(&mut self.screen, &mut self.windows[i], focused, age);
             } else {
+                ui::begin_light(&self.screen);
                 draw_window(&mut self.screen, &self.windows[i], focused);
+                let w = &self.windows[i];
+                let r = if w.restore.is_some() { 0 } else { WIN_R };
+                ui::end_light(&mut self.screen, w.x, w.y, w.w(), w.h(), r, Some(TITLE_H));
             }
             t = perf_add(3, t);
         }
@@ -1257,6 +1275,7 @@ impl Desktop {
         let qz = self.w as isize - CLOCK_W - QUICK_W;
         k |= ((self.quick || (my >= (self.h - TASKBAR_H) as isize && mx >= qz && mx < self.w as isize - CLOCK_W)) as u64) << 13;
         k |= self.focused().map(|f| f as u64 + 1).unwrap_or(0);
+        k |= (ui::light() as u64) << 23;
         k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for (i, kind) in AppKind::ALL.iter().enumerate() {
             if self.windows.iter().any(|w| w.kind == *kind) {
@@ -1488,6 +1507,13 @@ impl Desktop {
 
     /// The taskbar: start button and apps in the middle, system status on the sides.
     fn draw_dock(&mut self) {
+        ui::begin_light(&self.screen);
+        self.draw_dock_inner();
+        let (dx, dy, dw, dh) = self.dock_rect();
+        ui::end_light(&mut self.screen, dx, dy, dw, dh, 0, None);
+    }
+
+    fn draw_dock_inner(&mut self) {
         let (dx, dy, dw, dh) = self.dock_rect();
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
@@ -1610,7 +1636,7 @@ impl Desktop {
     }
 
     /// The tiles: (label, on?) in a 3 x 2 grid.
-    fn quick_tiles(&self) -> [(&'static str, &'static str, bool); 6] {
+    fn quick_tiles(&self) -> [(&'static str, &'static str, bool); 8] {
         let fw = crate::security::FIREWALL.lock().enabled;
         [
             ("Network", if crate::net::UP.load(Ordering::Relaxed) { "Connected" } else { "Off" }, crate::net::UP.load(Ordering::Relaxed)),
@@ -1618,7 +1644,9 @@ impl Desktop {
             ("Night light", if NIGHT_LIGHT.load(Ordering::Relaxed) { "On" } else { "Off" }, NIGHT_LIGHT.load(Ordering::Relaxed)),
             ("Do not disturb", if DO_NOT_DISTURB.load(Ordering::Relaxed) { "On" } else { "Off" }, DO_NOT_DISTURB.load(Ordering::Relaxed)),
             ("Sound", if crate::sound::MUTED.load(Ordering::Relaxed) { "Muted" } else { "On" }, !crate::sound::MUTED.load(Ordering::Relaxed)),
+            ("Light mode", if ui::light() { "On" } else { "Off" }, ui::light()),
             ("Next background", "", false),
+            ("Screenshot", "Saved to Files", false),
         ]
     }
 
@@ -1628,7 +1656,7 @@ impl Desktop {
     }
 
     fn quick_click(&mut self, x: isize, y: isize) {
-        for i in 0..6 {
+        for i in 0..8 {
             let (tx, ty, tw, th) = Self::quick_tile_rect(i);
             if ui::inside(x, y, tx, ty, tw, th) {
                 match i {
@@ -1646,7 +1674,17 @@ impl Desktop {
                     4 => {
                         crate::sound::MUTED.fetch_xor(true, Ordering::Relaxed);
                     }
-                    _ => ui::set_theme((ui::theme_index() + 1) % ui::THEMES.len()),
+                    5 => {
+                        ui::LIGHT.fetch_xor(true, Ordering::Relaxed);
+                        self.bg_key = u64::MAX;
+                    }
+                    6 => ui::set_theme((ui::theme_index() + 1) % ui::THEMES.len()),
+                    _ => {
+                        // close the panel first so it is not in the picture
+                        self.quick = false;
+                        self.compose();
+                        self.screenshot();
+                    }
                 }
                 if i == 0 {
                     self.quick = false;
@@ -1657,7 +1695,7 @@ impl Desktop {
         }
         // brightness slider
         let (sx, sw) = (60isize, QUICK_PW - 92);
-        if y >= 186 && y < 226 {
+        if y >= 268 && y < 308 {
             let pct = ((x - sx).clamp(0, sw as isize) as usize * 100 / sw).max(30);
             BRIGHTNESS.store(pct as u8, Ordering::Relaxed);
             self.acted = true;
@@ -1665,6 +1703,13 @@ impl Desktop {
     }
 
     fn draw_quick(&mut self) {
+        ui::begin_light(&self.screen);
+        self.draw_quick_inner();
+        let (px, py) = self.quick_origin();
+        ui::end_light(&mut self.screen, px, py, QUICK_PW, QUICK_PH, 14, None);
+    }
+
+    fn draw_quick_inner(&mut self) {
         let (px, py) = self.quick_origin();
         let tiles = self.quick_tiles();
         let s = &mut self.screen;
@@ -1687,7 +1732,7 @@ impl Desktop {
         }
         // brightness
         let b = BRIGHTNESS.load(Ordering::Relaxed) as usize;
-        let (sx, sy, sw) = (px + 60, py + 206, QUICK_PW - 92);
+        let (sx, sy, sw) = (px + 60, py + 288, QUICK_PW - 92);
         // a small sun
         s.disc(px + 32, sy, 6, ui::TEXT, 255);
         for k in 0..8 {
@@ -1733,6 +1778,13 @@ impl Desktop {
     }
 
     fn draw_launcher(&mut self) {
+        ui::begin_light(&self.screen);
+        self.draw_launcher_inner();
+        let (lx, ly) = self.launcher_origin();
+        ui::end_light(&mut self.screen, lx, ly, LAUNCH_W, LAUNCH_H, 12, None);
+    }
+
+    fn draw_launcher_inner(&mut self) {
         let (x, y) = self.launcher_origin();
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
@@ -1822,6 +1874,9 @@ impl Desktop {
             font::draw(s, x + 20, y + 36, &title, 15, Weight::Semibold, title_c);
             for (l, line) in font::wrap(&t.detail, 13, Weight::Regular, tw - 40).iter().take(2).enumerate() {
                 font::draw(s, x + 20, y + 58 + l as isize * 17, line, 13, Weight::Regular, Color::hex(0xd5d8de));
+            }
+            if ui::light() {
+                s.relight_rounded(x, y, tw, th, 10, None);
             }
         }
     }

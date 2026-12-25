@@ -48,6 +48,33 @@ impl Canvas {
         }
     }
 
+    /// Light mode: flips how light each pixel is but keeps its hue and colourfulness
+    /// (dark grey becomes light grey, white text black, orange stays orange).
+    /// Doing it twice gives back the original. Only pixels inside the rounded
+    /// rectangle change; `rows` limits it to the top rows (a title bar).
+    pub fn relight_rounded(&mut self, x: isize, y: isize, w: usize, h: usize, r: usize, rows: Option<usize>) {
+        let r = r as isize;
+        let rows = rows.unwrap_or(h).min(h) as isize;
+        for ty in 0..rows {
+            let py = y + ty;
+            if py < 0 || py >= self.h as isize {
+                continue;
+            }
+            // how far the rounded corner cuts into this row
+            let dy = if ty < r { r - ty } else if ty >= h as isize - r { ty - (h as isize - r - 1) } else { 0 };
+            let cut = if dy > 0 { r - crate::canvas::isqrt((r * r - (dy - 1).min(r) * (dy - 1).min(r)).max(0) as u64) as isize } else { 0 };
+            let x0 = (x + cut).max(0);
+            let x1 = (x + w as isize - cut).min(self.w as isize);
+            let row = py as usize * self.w;
+            for px in x0..x1 {
+                let p = &mut self.px[row + px as usize];
+                let (rr, gg, bb) = ((*p >> 16 & 255) as i32, (*p >> 8 & 255) as i32, (*p & 255) as i32);
+                let shift = 255 - rr.max(gg).max(bb) - rr.min(gg).min(bb);
+                *p = ((rr + shift) as u32) << 16 | ((gg + shift) as u32) << 8 | (bb + shift) as u32;
+            }
+        }
+    }
+
     pub fn fill(&mut self, c: Color) {
         let v = pack(c);
         self.px.iter_mut().for_each(|p| *p = v);

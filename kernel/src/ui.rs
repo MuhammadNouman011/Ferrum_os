@@ -325,6 +325,52 @@ pub fn line(c: &mut Canvas, x0: isize, y0: isize, x1: isize, y1: isize, width: i
     capsule16(c, x0 * 16 + 8, y0 * 16 + 8, x1 * 16 + 8, y1 * 16 + 8, width * 16, col, 255);
 }
 
+// ---- light mode -------------------------------------------------------------------------
+
+/// Light mode is on: windows and the taskbar are shown light.
+pub static LIGHT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn light() -> bool {
+    LIGHT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// While a canvas is being drawn for light mode, icons and pictures drawn on it are
+/// kept aside and painted after the colours are flipped, so they keep their colours.
+static LIGHT_TARGET: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+enum Deferred {
+    Icon(isize, isize, usize, Icon),
+    Tile(Canvas, isize, isize, isize),
+}
+
+static DEFERRED: spin::Mutex<alloc::vec::Vec<Deferred>> = spin::Mutex::new(alloc::vec::Vec::new());
+
+fn deferring(c: &Canvas) -> bool {
+    LIGHT_TARGET.load(core::sync::atomic::Ordering::Relaxed) == c as *const Canvas as usize
+}
+
+/// Starts drawing `c` for light mode (no-op in dark mode).
+pub fn begin_light(c: &Canvas) {
+    if light() {
+        LIGHT_TARGET.store(c as *const Canvas as usize, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Flips the colours of a rounded area of `c`, then paints the icons kept aside.
+pub fn end_light(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize, rows: Option<usize>) {
+    if LIGHT_TARGET.swap(0, core::sync::atomic::Ordering::Relaxed) != c as *const Canvas as usize {
+        return;
+    }
+    c.relight_rounded(x, y, w, h, r, rows);
+    let items = core::mem::take(&mut *DEFERRED.lock());
+    for d in items {
+        match d {
+            Deferred::Icon(x, y, s, which) => icon(c, x, y, s, which),
+            Deferred::Tile(t, x, y, r) => blit_rounded(c, &t, x, y, r),
+        }
+    }
+}
+
 // ---- icons ------------------------------------------------------------------------------
 
 /// Every picture in `art/icons.rgba`, in file order.
@@ -381,6 +427,10 @@ static ICONS: spin::Mutex<alloc::vec::Vec<CachedIcon>> = spin::Mutex::new(alloc:
 /// Draws an icon `size` pixels square at (x, y). Each size is scaled down once
 /// and then reused from a cache.
 pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
+    if deferring(c) {
+        DEFERRED.lock().push(Deferred::Icon(x, y, size, which));
+        return;
+    }
     let mut cache = ICONS.lock();
     let i = match cache.iter().position(|e| e.which == which && e.size == size) {
         Some(i) => i,
@@ -454,6 +504,12 @@ const SIN_COS: [(f32, f32); 64] = {
 
 /// Copies a small tile with all four corners rounded (anti-aliased).
 pub fn blit_rounded(c: &mut Canvas, tile: &Canvas, x: isize, y: isize, r: isize) {
+    if deferring(c) {
+        let mut copy = Canvas::new(tile.w, tile.h, Color::rgb(0, 0, 0));
+        copy.px.copy_from_slice(&tile.px);
+        DEFERRED.lock().push(Deferred::Tile(copy, x, y, r));
+        return;
+    }
     for ty in 0..tile.h as isize {
         for tx in 0..tile.w as isize {
             let cx = if tx < r { r - tx } else if tx >= tile.w as isize - r { tx - (tile.w as isize - r - 1) } else { 0 };

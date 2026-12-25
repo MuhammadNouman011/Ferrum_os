@@ -728,13 +728,18 @@ fn open_app(args: &[&str]) {
 
 fn theme(args: &[&str]) {
     let themes = &crate::ui::THEMES;
+    if let Some(m @ ("light" | "dark")) = args.first().copied() {
+        crate::ui::LIGHT.store(m == "light", Ordering::Relaxed);
+        tcolor!(palette::OK, "{m} mode on\n");
+        return;
+    }
     let known = |n: &&str| themes.iter().position(|t| t.name.to_ascii_lowercase().split(' ').any(|w| w == *n));
     match args.first().and_then(known) {
         Some(i) => {
             crate::ui::set_theme(i);
             tcolor!(palette::OK, "theme set to {}\n", themes[i].name);
         }
-        None => tprintln!("usage: theme <dunes|lake|northern|lavender|silk|ember|ocean|aurora>"),
+        None => tprintln!("usage: theme <light|dark|dunes|lake|northern|lavender|silk|ember|ocean|aurora>"),
     }
 }
 

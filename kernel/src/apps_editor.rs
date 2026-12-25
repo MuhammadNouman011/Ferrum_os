@@ -45,7 +45,8 @@ pub struct Editor {
 }
 
 fn is_text(name: &str) -> bool {
-    !crate::image::is_picture(name)
+    let n = name.to_ascii_lowercase();
+    !crate::image::is_picture(name) && ![".elf", ".wav", ".bmp", ".bin"].iter().any(|e| n.ends_with(e))
 }
 
 fn is_code(name: &str) -> bool {
