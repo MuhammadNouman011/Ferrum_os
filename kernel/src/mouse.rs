@@ -117,6 +117,32 @@ pub fn init(width: usize, height: usize) {
     ABSOLUTE.store(vmmouse_enable(), Ordering::Relaxed);
 }
 
+/// A USB tablet reports where the pointer is (0..=max on both axes).
+pub fn set_absolute(x: i32, y: i32, max: i32, buttons: u8, wheel_up: i32) {
+    let w = LIMIT_W.load(Ordering::Relaxed);
+    let h = LIMIT_H.load(Ordering::Relaxed);
+    X.store((x * (w - 1) / max.max(1)).clamp(0, w - 1), Ordering::Relaxed);
+    Y.store((y * (h - 1) / max.max(1)).clamp(0, h - 1), Ordering::Relaxed);
+    if wheel_up != 0 {
+        WHEEL.fetch_add(-wheel_up, Ordering::Relaxed);
+    }
+    set_buttons(buttons);
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// A USB mouse reports movement (dy positive = down in USB, unlike PS/2).
+pub fn move_by(dx: i32, dy: i32, buttons: u8, wheel_up: i32) {
+    let w = LIMIT_W.load(Ordering::Relaxed);
+    let h = LIMIT_H.load(Ordering::Relaxed);
+    X.store((X.load(Ordering::Relaxed) + dx).clamp(0, w - 1), Ordering::Relaxed);
+    Y.store((Y.load(Ordering::Relaxed) + dy).clamp(0, h - 1), Ordering::Relaxed);
+    if wheel_up != 0 {
+        WHEEL.fetch_add(-wheel_up, Ordering::Relaxed);
+    }
+    set_buttons(buttons);
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
 /// True when the absolute "vmmouse" pointer is active (see `is_absolute`).
 pub fn is_absolute() -> bool {
     ABSOLUTE.load(Ordering::Relaxed)

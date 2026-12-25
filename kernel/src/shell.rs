@@ -128,7 +128,7 @@ fn read_line(history: &mut [String]) -> String {
 }
 
 const COMMANDS: &[&str] = &[
-    "help", "clear", "fetch", "ps", "kill", "run", "progs", "vmmap", "elf", "mem", "sched", "nice", "uptime", "ls", "cat", "write",
+    "help", "clear", "fetch", "ps", "kill", "run", "progs", "vmmap", "elf", "lsusb", "mem", "sched", "nice", "uptime", "ls", "cat", "write",
     "append", "touch", "rm", "echo", "crash", "hack", "bomb", "spin", "demo", "pc", "deadlock", "pagesim", "sem",
     "xray", "open", "theme", "panic", "reboot", "shutdown", "schedsim", "banker", "disksim", "memalloc", "philo", "rw",
     "ifconfig", "ping", "nslookup", "wget", "browse", "lspci", "portscan", "firewall", "sha256", "hash", "encrypt",
@@ -221,6 +221,7 @@ fn execute_one(line: &str) {
         "run" => run_program(&args),
         "progs" => progs(),
         "vmmap" => vmmap(&args),
+        "lsusb" => lsusb(),
         "elf" => elf_info(&args),
         "mem" | "free" => mem(),
         "sched" => sched(&args),
@@ -316,6 +317,7 @@ fn help() {
     item("run <prog> [&]", "start a user-mode program (& = background)");
     item("progs", "list built-in user programs and ELF files");
     item("vmmap <pid>", "show a process's own page table");
+    item("lsusb", "list USB devices");
     item("elf <file>", "show the segments of an ELF program");
     item("kill <pid>", "terminate a process");
     item("sched [rr|prio]", "show / switch the CPU scheduler live");
@@ -487,6 +489,20 @@ fn progs() {
     ] {
         tcolor!(palette::OK, "  {:<14}", name);
         tprintln!("{}", about);
+    }
+}
+
+/// `lsusb`: the USB devices the UHCI driver set up.
+fn lsusb() {
+    if !crate::usb::PRESENT.load(Ordering::Relaxed) {
+        tprintln!("no USB controller (start Ferrum with Ferrum.bat, which adds one)");
+        return;
+    }
+    let list = crate::usb::DEVICES.lock();
+    tcolor!(palette::EMBER, "  UHCI USB controller, {} device(s)\n", list.len());
+    for d in list.iter() {
+        let port = if d.hub_port > 0 { alloc::format!("{}.{}", d.port + 1, d.hub_port) } else { alloc::format!("{}", d.port + 1) };
+        tprintln!("  port {:<4} address {}  id {:04x}:{:04x}  {}", port, d.addr, d.vendor, d.product, d.kind.name());
     }
 }
 

@@ -102,6 +102,26 @@ impl PciDevice {
 }
 
 /// Every device on PCI bus 0..8 (enough for QEMU and most PCs).
+/// The programming interface byte (tells UHCI, OHCI, EHCI and xHCI apart).
+pub fn pci_prog_if(d: &PciDevice) -> u8 {
+    (pci_read(d.bus, d.dev, d.func, 8) >> 8) as u8
+}
+
+/// The I/O port base in BAR `n`; turns on I/O space and bus mastering.
+pub fn pci_io_bar(d: &PciDevice, n: u8) -> u16 {
+    let cmd = pci_read(d.bus, d.dev, d.func, 0x04);
+    pci_write(d.bus, d.dev, d.func, 0x04, cmd | 0x5);
+    (pci_read(d.bus, d.dev, d.func, 0x10 + n * 4) & !3) as u16
+}
+
+/// Writes 16 bits of configuration space.
+pub fn pci_write16(d: &PciDevice, off: u8, val: u16) {
+    let old = pci_read(d.bus, d.dev, d.func, off & !3);
+    let shift = (off & 2) * 8;
+    let new = (old & !(0xFFFF << shift)) | (val as u32) << shift;
+    pci_write(d.bus, d.dev, d.func, off & !3, new);
+}
+
 /// The I/O port bases in BAR0 and BAR1 of a device; turns on I/O space and bus mastering.
 pub fn pci_io_bars(d: &PciDevice) -> (u16, u16) {
     let cmd = pci_read(d.bus, d.dev, d.func, 0x04);

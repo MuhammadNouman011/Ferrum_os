@@ -56,7 +56,7 @@ if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
 rem the data disk keeps your files between boots (created once, 16 MB)
 set "DATA=%IMAGES%\ferrum-data.img"
 if not exist "%DATA%" powershell -NoProfile -Command "$f=[IO.File]::Create($env:DATA); $f.SetLength(16MB); $f.Close()"
-set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "%NAME%" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:%WEBPORT%-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 %EXTRA% %DISPLAY_OPTS%"
+set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -no-reboot -name "%NAME%" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:%WEBPORT%-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 -usb -device usb-kbd -device usb-tablet %EXTRA% %DISPLAY_OPTS%"
 
 echo ==^> Booting Ferrum OS...
 if /i "%~1"=="uefi" (

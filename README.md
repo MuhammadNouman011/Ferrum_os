@@ -36,6 +36,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo, plus a weather card on the desktop
 - **Files that survive a reboot:** an ATA disk driver written from scratch saves FerrumFS to a data disk (`target/images/ferrum-data.img`), loads it at boot and autosaves every 5 seconds
 - **A web server inside the kernel:** while Ferrum runs, open `http://localhost:8080` in your Windows browser to see its live status page, processes and files
+- **USB:** a UHCI host controller driver that sets up devices (including behind a hub) and reads HID keyboards, mice and tablets; `lsusb` lists them
 - **Music:** an AC97 sound card driver written from scratch (DMA ring of 32 buffers) and a Music app that plays built-in songs from a small synthesizer and 16-bit `.wav` files
 - **Chat between Ferrums:** run `Ferrum.bat` twice and open Chat in both; a browser on the host can join at `http://localhost:8090/chat` (the gateway keeps the room)
 - **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
@@ -126,7 +127,7 @@ flowchart TB
     end
     subgraph HW["Hardware (QEMU or real PC)"]
         CPU[CPU, timer, PIC]
-        KB[PS/2 keyboard + mouse]
+        KB[PS/2 + USB keyboard, mouse]
         NIC[Network card]
         FB[Framebuffer]
     end
@@ -264,6 +265,7 @@ kernel/user/       assembly sources of primes.elf, fib.elf, whereami.elf (build.
   apps*.rs         desktop apps (apps_games, apps_arcade, apps_puzzle, apps_chess: Games; apps_daily: Clock, Weather; apps_editor: Notes; apps_music: Music)
   ata.rs           ATA disk driver (PIO) for the data disk
   ac97.rs          AC97 sound card driver, synthesizer and music player
+  usb.rs           UHCI USB host controller, hubs, HID keyboard, mouse and tablet
   httpd.rs         web server on port 80
   apps_chat.rs     Chat app (room kept by gateway.ps1)
   image.rs         BMP and JPEG pictures, screenshots
@@ -294,7 +296,6 @@ Ferrum.bat         Windows launcher
 - A small C library so user programs can be written in C
 - FAT32 on the data disk, and folders in FerrumFS
 - SMP (multiple cores)
-- A USB keyboard and mouse driver
 
 ## Built with
 
