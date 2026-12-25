@@ -411,6 +411,13 @@ fn send(code: u16, up: bool) {
     });
 }
 
+/// The key being held down and when it next repeats (ms). A USB keyboard only says
+/// which keys are down; repeating a held key is the computer's job (a PS/2
+/// keyboard does it itself), and games need it to keep moving.
+static REPEAT: spin::Mutex<Option<(u16, u64)>> = spin::Mutex::new(None);
+const REPEAT_DELAY_MS: u64 = 400;
+const REPEAT_EVERY_MS: u64 = 33;
+
 fn keyboard_report(old: &[u8; 8], new: &[u8; 8]) {
     const MODS: [u16; 8] = [0x1D, 0x2A, 0x38, 0xE05B, 0xE01D, 0x36, 0xE038, 0xE05C];
     for (bit, code) in MODS.iter().enumerate() {
@@ -419,14 +426,31 @@ fn keyboard_report(old: &[u8; 8], new: &[u8; 8]) {
             send(*code, !is);
         }
     }
+    let mut rep = REPEAT.lock();
     for &u in &old[2..8] {
         if u > 3 && !new[2..8].contains(&u) {
             send(scancode(u), true);
+            if rep.map(|(c, _)| c) == Some(scancode(u)) {
+                *rep = None;
+            }
         }
     }
     for &u in &new[2..8] {
         if u > 3 && !old[2..8].contains(&u) {
             send(scancode(u), false);
+            *rep = Some((scancode(u), crate::interrupts::ticks() + REPEAT_DELAY_MS));
+        }
+    }
+}
+
+/// Sends the held key again when its time comes.
+fn repeat_tick() {
+    let mut rep = REPEAT.lock();
+    if let Some((code, next)) = *rep {
+        let now = crate::interrupts::ticks();
+        if now >= next {
+            send(code, false);
+            *rep = Some((code, now + REPEAT_EVERY_MS));
         }
     }
 }
@@ -493,6 +517,7 @@ pub fn daemon() {
                 arm(hc, i, d);
             }
         }
+        repeat_tick();
         task::sleep_ms(4);
     }
 }
