@@ -485,7 +485,7 @@ impl Mine {
     fn near(i: usize) -> impl Iterator<Item = usize> {
         let (x, y) = ((i % MW) as isize, (i / MW) as isize);
         (-1..=1isize).flat_map(move |dy| (-1..=1isize).map(move |dx| (x + dx, y + dy))).filter_map(move |(nx, ny)| {
-            (nx >= 0 && ny >= 0 && nx < MW as isize && ny < MH as isize && (nx, ny) != (x, y)).then_some(ny as usize * MW + nx as usize)
+            (nx >= 0 && ny >= 0 && nx < MW as isize && ny < MH as isize && (nx, ny) != (x, y)).then(|| ny as usize * MW + nx as usize)
         })
     }
 
