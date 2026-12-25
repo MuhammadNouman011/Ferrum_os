@@ -102,6 +102,14 @@ impl PciDevice {
 }
 
 /// Every device on PCI bus 0..8 (enough for QEMU and most PCs).
+/// The I/O port bases in BAR0 and BAR1 of a device; turns on I/O space and bus mastering.
+pub fn pci_io_bars(d: &PciDevice) -> (u16, u16) {
+    let cmd = pci_read(d.bus, d.dev, d.func, 0x04);
+    pci_write(d.bus, d.dev, d.func, 0x04, cmd | 0x5);
+    let bar = |off| (pci_read(d.bus, d.dev, d.func, off) & !3) as u16;
+    (bar(0x10), bar(0x14))
+}
+
 pub fn pci_scan() -> Vec<PciDevice> {
     let mut out = Vec::new();
     for bus in 0..8u8 {

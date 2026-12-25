@@ -35,6 +35,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo, plus a weather card on the desktop
 - **Files that survive a reboot:** an ATA disk driver written from scratch saves FerrumFS to a data disk (`target/images/ferrum-data.img`), loads it at boot and autosaves every 5 seconds
 - **A web server inside the kernel:** while Ferrum runs, open `http://localhost:8080` in your Windows browser to see its live status page, processes and files
+- **Music:** an AC97 sound card driver written from scratch (DMA ring of 32 buffers) and a Music app that plays built-in songs from a small synthesizer and 16-bit `.wav` files
 - **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
 - **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, do not disturb, sound, brightness), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
 - **Shell pipes:** `ps | grep shell`, `help | wc`, `ls > list.txt`
@@ -255,8 +256,9 @@ kernel/src/
   ai.rs            Ferrum AI
   html.rs          HTML parser and layout engine
   desktop.rs       window manager
-  apps*.rs         desktop apps (apps_games, apps_arcade, apps_puzzle, apps_chess: Games; apps_daily: Clock, Weather; apps_editor: Notes)
+  apps*.rs         desktop apps (apps_games, apps_arcade, apps_puzzle, apps_chess: Games; apps_daily: Clock, Weather; apps_editor: Notes; apps_music: Music)
   ata.rs           ATA disk driver (PIO) for the data disk
+  ac97.rs          AC97 sound card driver, synthesizer and music player
   httpd.rs         web server on port 80
   image.rs         BMP and JPEG pictures, screenshots
   ui.rs            themes, wallpapers, icons, drawing helpers

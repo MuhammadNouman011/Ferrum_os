@@ -30,13 +30,14 @@ const SEARCH_W: usize = 230;
 /// the corner of the taskbar with the time and date
 const CLOCK_W: isize = 96;
 /// shortcuts on the desktop (double-click to open), like Windows
-const DESK: [AppKind; 8] = [
+const DESK: [AppKind; 9] = [
     AppKind::Files,
     AppKind::Browser,
     AppKind::Assistant,
     AppKind::Games,
     AppKind::Weather,
     AppKind::Clock,
+    AppKind::Music,
     AppKind::Terminal,
     AppKind::Settings,
 ];
@@ -125,16 +126,18 @@ pub enum AppKind {
     Assistant,
     Security,
     Network,
+    Music,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 17] = [
+    pub const ALL: [AppKind; 18] = [
         AppKind::Files,
         AppKind::Browser,
         AppKind::Assistant,
         AppKind::Games,
         AppKind::Weather,
         AppKind::Clock,
+        AppKind::Music,
         AppKind::Notes,
         AppKind::Calculator,
         AppKind::Paint,
@@ -167,6 +170,7 @@ impl AppKind {
             AppKind::Assistant => "Ferrum AI",
             AppKind::Security => "Security Center",
             AppKind::Network => "Network",
+            AppKind::Music => "Music",
         }
     }
 
@@ -190,6 +194,7 @@ impl AppKind {
             "ai" | "assistant" => AppKind::Assistant,
             "security" | "firewall" => AppKind::Security,
             "network" | "net" => AppKind::Network,
+            "music" | "player" | "songs" => AppKind::Music,
             _ => return None,
         })
     }
@@ -213,6 +218,7 @@ impl AppKind {
             AppKind::Assistant => Icon::Assistant,
             AppKind::Security => Icon::Security,
             AppKind::Network => Icon::Network,
+            AppKind::Music => Icon::Music,
         }
     }
 }

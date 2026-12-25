@@ -361,6 +361,7 @@ pub enum Icon {
     Rain,
     Snow,
     Storm,
+    Music,
 }
 
 /// Icons are stored at 96 x 96, four bytes a pixel, colours premultiplied by alpha.
