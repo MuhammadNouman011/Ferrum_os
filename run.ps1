@@ -25,7 +25,7 @@ $images = Join-Path $proj "target\images"
 # the data disk keeps your files between boots (created once, 16 MB)
 $data = Join-Path $images "ferrum-data.img"
 if (-not (Test-Path $data)) { $f = [IO.File]::Create($data); $f.SetLength(16MB); $f.Close() }
-$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-rtc", "base=localtime", "-nic", "user,model=rtl8139", "-serial", "stdio", "-no-reboot", "-name", "Ferrum OS", "-drive", "format=raw,if=ide,index=1,file=$data")
+$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-rtc", "base=localtime", "-nic", "user,model=rtl8139,hostfwd=tcp:127.0.0.1:8080-:80", "-serial", "stdio", "-no-reboot", "-name", "Ferrum OS", "-drive", "format=raw,if=ide,index=1,file=$data")
 if ($Uefi) {
     $code = Join-Path $qemuDir "share\edk2-x86_64-code.fd"
     $qemuArgs += @("-drive", "if=pflash,format=raw,readonly=on,file=$code")

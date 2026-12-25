@@ -439,6 +439,11 @@ pub fn daemon() {
     }
 }
 
+/// Runs `f` on the socket set (for servers such as httpd).
+pub fn with_sockets<R>(f: impl FnOnce(&mut SocketSet<'static>) -> R) -> Option<R> {
+    with(|s| f(&mut s.sockets))
+}
+
 fn with<R>(f: impl FnOnce(&mut Stack) -> R) -> Option<R> {
     let mut g = NET.lock();
     g.as_mut().map(f)

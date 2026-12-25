@@ -22,6 +22,8 @@ mod apps_games;
 mod apps_puzzle;
 mod image;
 mod ata;
+mod apps_editor;
+mod httpd;
 mod boot_screen;
 mod canvas;
 mod console;
@@ -211,6 +213,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
     if net::UP.load(core::sync::atomic::Ordering::Relaxed) {
         task::spawn_kernel("netd", 6, net::daemon);
+        task::spawn_kernel("weatherd", 4, apps_daily::weather_daemon);
+        task::spawn_kernel("httpd", 5, httpd::daemon);
     }
     task::spawn_kernel("reaper", 3, || loop {
         task::cleanup();

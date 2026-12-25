@@ -952,6 +952,13 @@ impl Desktop {
             }
         } else {
             self.desk_sel = None;
+            // the widgets on the right: system card opens the System Monitor, weather the Weather app
+            let x = (self.w - 300 - 32) as isize;
+            if ui::inside(mx, my, x, 180, 300, 176) {
+                self.open(AppKind::Monitor);
+            } else if ui::inside(mx, my, x, 370, 300, 112) && crate::apps_daily::DESK_WEATHER.lock().is_some() {
+                self.open(AppKind::Weather);
+            }
         }
     }
 
@@ -1451,6 +1458,21 @@ impl Desktop {
         let tcol = if threats > 0 { Color::hex(0xf28b82) } else { Color::hex(0x81c995) };
         font::draw(s, rx, y2 + 106, &alloc::format!("{threats}"), 24, Weight::Semibold, tcol);
         font::draw(s, rx, y2 + 136, "threats", 13, Weight::Regular, ui::MUTED);
+
+        // weather card, once the first forecast has arrived
+        if let Some(wx) = crate::apps_daily::DESK_WEATHER.lock().as_ref() {
+            let y3 = y2 + h2 as isize + 14;
+            ui::glass(s, x, y3, cw, 112, 12);
+            ui::icon(s, x + 16, y3 + 18, 76, wx.icon);
+            let t = alloc::format!("{}\u{b0}", wx.temp);
+            font::draw(s, x + 106, y3 + 14, &t, 40, Weight::Light, ui::WHITE);
+            let hl = alloc::format!("H {}\u{b0}  L {}\u{b0}", wx.high, wx.low);
+            let hw = font::width(&hl, 13, Weight::Regular) as isize;
+            font::draw(s, x + cw as isize - 20 - hw, y3 + 30, &hl, 13, Weight::Regular, ui::MUTED);
+            font::draw(s, x + 106, y3 + 66, wx.words, 14, Weight::Semibold, ui::WHITE);
+            let place = font::fit(&wx.place, 13, Weight::Regular, cw - 126);
+            font::draw(s, x + 106, y3 + 86, &place, 13, Weight::Regular, ui::MUTED);
+        }
     }
 
     /// The taskbar: start button and apps in the middle, system status on the sides.

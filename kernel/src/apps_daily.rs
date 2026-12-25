@@ -468,6 +468,34 @@ fn look_up(place: Place) -> Result<Report, String> {
     })
 }
 
+/// What the desktop widget shows: place, temperature, words, picture, high, low.
+pub struct DeskWeather {
+    pub place: String,
+    pub temp: i32,
+    pub words: &'static str,
+    pub icon: Icon,
+    pub high: i32,
+    pub low: i32,
+}
+
+pub static DESK_WEATHER: spin::Mutex<Option<DeskWeather>> = spin::Mutex::new(None);
+
+/// A kernel task: fetches the weather for the first city every 30 minutes.
+pub fn weather_daemon() {
+    loop {
+        match look_up(Place::City(0)) {
+            Ok(r) => {
+                let (words, icon, _, _) = sky(r.code, r.day);
+                let (high, low) = r.days.first().map_or((r.temp, r.temp), |d| (d.high, d.low));
+                *DESK_WEATHER.lock() = Some(DeskWeather { place: r.place, temp: r.temp, words, icon, high, low });
+                crate::task::sleep_ms(30 * 60 * 1000);
+            }
+            // no answer: try again in a minute
+            Err(_) => crate::task::sleep_ms(60 * 1000),
+        }
+    }
+}
+
 /// WMO weather code: words, picture, and sky colours (top, bottom).
 fn sky(code: u32, day: bool) -> (&'static str, Icon, u32, u32) {
     let clear = if day { (0x2a7de1, 0x86c5f7) } else { (0x0d1538, 0x39437f) };

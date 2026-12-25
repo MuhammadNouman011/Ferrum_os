@@ -30,9 +30,14 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
 - **A desktop in Full HD:** anti-aliased IBM Plex Sans text, Fluent-style colour icons, desktop shortcuts (double-click to open), a Windows-style taskbar (pinned apps, open apps after them, CPU and memory meters) with a search box and a start menu, a compositing window manager, windows that snap to half the screen, right-click menu, notifications and 17 apps. The desktop starts clean; the terminal opens when you ask for it
 - **Eight backgrounds:** five scenic wallpapers (Dunes, Mountain lake, Northern lights, Lavender, Silk) and three painted themes (Ember, Ocean, Aurora), switched in Settings or from the right-click menu
-- **Games:** one app with six games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable) and Memory Match
+- **Games:** one app with nine games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable), Memory Match, Ingot Merge (slide and join tiles), Sudoku and Deep Mine (find the safe cells)
 - **Clock:** an analog clock with a month calendar, a stopwatch with laps and a timer that rings even when the app is closed
-- **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo
+- **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo, plus a weather card on the desktop
+- **Files that survive a reboot:** an ATA disk driver written from scratch saves FerrumFS to a data disk (`target/images/ferrum-data.img`), loads it at boot and autosaves every 5 seconds
+- **A web server inside the kernel:** while Ferrum runs, open `http://localhost:8080` in your Windows browser to see its live status page, processes and files
+- **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
+- **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, do not disturb, sound, brightness), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
+- **Shell pipes:** `ps | grep shell`, `help | wc`, `ls > list.txt`
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
@@ -40,7 +45,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 | ![Games](docs/screenshots/games.png) | ![Comet Run](docs/screenshots/comet.png) |
 |---|---|
-| **Games**: six games in one app | **Comet Run**, a space shooter |
+| **Games**: nine games in one app | **Comet Run**, a space shooter |
 | ![Weather](docs/screenshots/weather.png) | ![Clock](docs/screenshots/clock.png) |
 | **Weather** with a 7-day forecast | **Clock** with stopwatch and timer |
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
@@ -142,7 +147,7 @@ flowchart TB
 | Scheduling | Round Robin (20 ms slice) and Priority with aging, switchable while running |
 | User mode | Ring 3 programs with their own pages; system calls for exit, write, sleep, yield, getpid, spawn and uptime |
 | Synchronisation | Kernel semaphores and locks that really block processes, plus a wait-for-graph deadlock detector with recovery |
-| Files | FerrumFS: an in-memory file system |
+| Files | FerrumFS: files in memory, saved to an ATA data disk |
 
 ### Networking
 
@@ -223,8 +228,9 @@ Built-in simulators with colour Gantt charts and comparisons:
 | Network | `ifconfig` `ping` `nslookup` `wget` `browse` `portscan` |
 | Security | `firewall` `audit` `seclog` `passwd` `pwcheck` `sha256` `hash` `encrypt` `decrypt` `lock` |
 | AI | `ai <question>` |
-| Files | `ls` `cat` `write` `append` `touch` `rm` |
-| Desktop | `open <app>` `theme <ember\|ocean\|aurora>` |
+| Files | `ls` `cat` `write` `append` `touch` `rm` `save` `disk` |
+| Pipes | `cmd \| grep <word>` `\| head` `\| tail` `\| sort` `\| uniq` `\| wc` `cmd > file` |
+| Desktop | `open <app>` `theme <dunes\|lake\|northern\|lavender\|silk\|ember\|ocean\|aurora>` |
 | Other | `demo` `help` `clear` `echo` `reboot` `shutdown` `panic --yes` |
 
 `Tab` completes command names and the arrow keys recall history.
@@ -249,7 +255,10 @@ kernel/src/
   ai.rs            Ferrum AI
   html.rs          HTML parser and layout engine
   desktop.rs       window manager
-  apps*.rs         desktop apps (apps_games, apps_arcade: Games; apps_daily: Clock, Weather)
+  apps*.rs         desktop apps (apps_games, apps_arcade, apps_puzzle: Games; apps_daily: Clock, Weather; apps_editor: Notes)
+  ata.rs           ATA disk driver (PIO) for the data disk
+  httpd.rs         web server on port 80
+  image.rs         BMP and JPEG pictures, screenshots
   ui.rs            themes, wallpapers, icons, drawing helpers
 kernel/art/        icon atlas and wallpapers (see LICENSE-icons.txt)
 tools/             scripts that make the icon atlas and wallpapers
@@ -266,7 +275,7 @@ Ferrum.bat         Windows launcher
 ## Limitations
 
 - Single CPU core (no SMP)
-- FerrumFS lives in RAM, so files are lost on reboot
+- FerrumFS has one folder and keeps every file in memory while Ferrum runs; the data disk is Ferrum's own format, not FAT32
 - User programs share one address space; the kernel is still protected from them
 - No TLS inside the kernel; HTTPS goes through the gateway helper or a proxy
 - Full pages need the gateway and Edge or Chrome on the host; Ferrum's own engine shows text, links and structure only
@@ -276,7 +285,7 @@ Ferrum.bat         Windows launcher
 
 - A page table per process
 - An ELF loader for user programs
-- An AHCI disk driver with a FAT32 file system
+- FAT32 on the data disk, and folders in FerrumFS
 - SMP (multiple cores)
 - A USB keyboard and mouse driver
 

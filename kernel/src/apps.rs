@@ -24,7 +24,7 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Terminal => terminal_size(sw, sh),
         AppKind::Files => (1000, 620),
         AppKind::Monitor => (640, 540),
-        AppKind::Notes => (540, 380),
+        AppKind::Notes => (980, 620),
         AppKind::Calculator => (300, 446),
         AppKind::Paint => (660, 430),
         AppKind::Games => (1080, 820),
@@ -49,7 +49,7 @@ pub enum App {
     Terminal { blink: bool },
     Files(Files),
     Monitor(Monitor),
-    Notes(Notes),
+    Notes(crate::apps_editor::Editor),
     Calculator(Calculator),
     Paint(Paint),
     Games(Games),
@@ -71,7 +71,7 @@ impl App {
             AppKind::Terminal => App::Terminal { blink: true },
             AppKind::Files => App::Files(Files::new()),
             AppKind::Monitor => App::Monitor(Monitor::new()),
-            AppKind::Notes => App::Notes(Notes::new()),
+            AppKind::Notes => App::Notes(crate::apps_editor::Editor::new()),
             AppKind::Calculator => App::Calculator(Calculator::new()),
             AppKind::Paint => App::Paint(Paint::new()),
             AppKind::Games => App::Games(Games::new()),
@@ -170,6 +170,7 @@ impl App {
             App::Games(g) => g.on_click(x, y),
             App::Clock(k) => k.on_click(x, y),
             App::Weather(w) => w.on_click(x, y),
+            App::Notes(n) => n.on_click(x, y, h),
             _ => {}
         }
     }
@@ -304,82 +305,6 @@ impl Monitor {
         if rows.len() > fit {
             let more = alloc::format!("+ {} more (open Task Manager)", rows.len() - fit);
             c.text(72, py + 46 + fit as isize * 26, &more, SMALL, false, muted);
-        }
-    }
-}
-
-// ---- Notes ----------------------------------------------------------------------------
-
-pub struct Notes {
-    text: String,
-    saved_at: Option<u64>,
-}
-
-const NOTES_FILE: &str = "notes.txt";
-
-impl Notes {
-    fn new() -> Self {
-        let text = fs::read(NOTES_FILE)
-            .ok()
-            .and_then(|d| String::from_utf8(d).ok())
-            .unwrap_or_else(|| String::from("Type here. Ctrl+S saves to notes.txt (try 'cat notes.txt' in the terminal).\n"));
-        Notes { text, saved_at: None }
-    }
-
-    fn on_key(&mut self, key: Key) {
-        match key {
-            Key::Char('\u{13}') => {
-                let _ = fs::write(NOTES_FILE, self.text.as_bytes());
-                self.saved_at = Some(interrupts::ticks());
-            }
-            Key::Char(c) if !c.is_control() => self.text.push(c),
-            Key::Enter => self.text.push('\n'),
-            Key::Tab => self.text.push_str("    "),
-            Key::Backspace => {
-                self.text.pop();
-            }
-            _ => {}
-        }
-        if self.text.len() > 4000 {
-            self.text.truncate(4000);
-        }
-    }
-
-    fn render(&mut self, c: &mut Canvas, focused: bool) {
-        c.fill(Color::hex(0xf4efe6));
-        c.fill_rect(0, 0, c.w, 28, Color::hex(0xe6dccb));
-        c.text(12, 6, NOTES_FILE, SMALL, true, Color::hex(0x5a3a1a));
-        let status = match self.saved_at {
-            Some(t) if interrupts::ticks() - t < 2000 => "saved!",
-            _ => "Ctrl+S to save",
-        };
-        let sw = status.len() * SMALL.width();
-        c.text((c.w - sw - 12) as isize, 6, status, SMALL, false, Color::hex(0x8a6d4a));
-
-        let cols = (c.w - 24) / SMALL.width();
-        let mut lines: Vec<String> = Vec::new();
-        for raw in self.text.split('\n') {
-            let mut rest = raw;
-            loop {
-                let cut = rest.char_indices().nth(cols).map(|(i, _)| i).unwrap_or(rest.len());
-                lines.push(String::from(&rest[..cut]));
-                rest = &rest[cut..];
-                if rest.is_empty() {
-                    break;
-                }
-            }
-        }
-        let max_lines = (c.h - 40) / 18;
-        let skip = lines.len().saturating_sub(max_lines);
-        let ink = Color::hex(0x2b2118);
-        let mut last = (12isize, 36isize);
-        for (i, line) in lines.iter().skip(skip).enumerate() {
-            let y = 36 + i as isize * 18;
-            let w = c.text(12, y, line, SMALL, false, ink);
-            last = (12 + w as isize, y);
-        }
-        if focused && (interrupts::ticks() / 500) % 2 == 0 {
-            c.fill_rect(last.0 + 1, last.1 + 2, 2, 15, palette::RUST);
         }
     }
 }
