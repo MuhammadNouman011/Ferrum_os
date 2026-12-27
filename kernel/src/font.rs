@@ -17,17 +17,20 @@ pub enum Weight {
     Light = 0,
     Regular = 1,
     Semibold = 2,
+    /// IBM Plex Mono, for the terminal
+    Mono = 3,
 }
 
-static FONTS: Once<[Font; 3]> = Once::new();
+static FONTS: Once<[Font; 4]> = Once::new();
 
-fn fonts() -> &'static [Font; 3] {
+fn fonts() -> &'static [Font; 4] {
     FONTS.call_once(|| {
         let load = |bytes: &'static [u8]| Font::from_bytes(bytes, FontSettings::default()).expect("font");
         [
             load(include_bytes!("../fonts/IBMPlexSans-Light.ttf")),
             load(include_bytes!("../fonts/IBMPlexSans-Regular.ttf")),
             load(include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf")),
+            load(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
         ]
     })
 }
@@ -194,8 +197,11 @@ pub fn prewarm() {
         let _ = width(common, size, weight);
     }
     // big clocks (lock screen, desktop) and the lock screen's date
-    let _ = width("0123456789:", 132, Weight::Light);
-    let _ = width("0123456789:", 84, Weight::Light);
+    let _ = width("0123456789:", 190, Weight::Light);
+    let _ = width("0123456789:", 124, Weight::Light);
+    let _ = width(common, 15, Weight::Mono);
+    let _ = width(common, 41, Weight::Semibold);
+    let _ = width(common, 54, Weight::Light);
     let _ = width(common, 24, Weight::Regular);
     let _ = width(common, 26, Weight::Semibold);
 }

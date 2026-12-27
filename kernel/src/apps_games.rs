@@ -47,9 +47,9 @@ pub fn pointer() -> (isize, isize) {
 /// A rounded button; lights up under the mouse.
 #[allow(clippy::too_many_arguments)]
 pub fn button(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, label: &str, bg: Color, fg: Color) {
-    c.rrect(x, y, w, h, h / 2, bg, 255);
+    c.rrect(x, y, w, h, 4, bg, 255);
     if ui::hovered(x, y, w, h) {
-        c.rrect(x, y, w, h, h / 2, ui::WHITE, 36);
+        c.rrect(x, y, w, h, 4, ui::WHITE, 36);
     }
     font::centered(c, x, w, y + (h as isize - 20) / 2, label, 15, Weight::Semibold, fg);
 }
@@ -134,7 +134,7 @@ impl Games {
         self.active.is_some()
     }
 
-    fn start(&mut self, i: usize) {
+    pub fn start(&mut self, i: usize) {
         self.games[i].get_or_insert_with(|| match i {
             0 => Play::Ember(Ember::new()),
             1 => Play::Breaker(Breaker::new()),
@@ -255,7 +255,7 @@ impl Games {
         ui::PTR_Y.store(my, Ordering::Relaxed);
         c.draw_canvas(&self.stage, 0, BAR_H as isize);
 
-        c.fill_rect(0, 0, c.w, BAR_H, ui::WIN_BAR);
+        c.fill_rect(0, 0, c.w, BAR_H, ui::CARD);
         if ui::hovered(8, 6, 124, BAR_H - 12) {
             c.rrect(8, 6, 124, BAR_H - 12, 6, ui::WHITE, 22);
         }

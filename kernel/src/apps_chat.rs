@@ -153,7 +153,7 @@ impl Chat {
         let me = my_name();
         let r = ROOM.lock();
         // header
-        c.fill_rect(0, 0, w, 64, Color::hex(0x1c1f26));
+        c.fill_rect(0, 0, w, 64, Color::hex(0x24262b));
         font::draw(c, 24, 12, "Ferrum Chat", 20, Weight::Semibold, ui::WHITE);
         let (dot, state) = if r.online {
             (Color::hex(0x81c995), "Connected: every Ferrum on this PC, and localhost:8090/chat in a browser")
@@ -164,7 +164,7 @@ impl Chat {
         font::draw(c, 42, 38, state, 13, Weight::Regular, ui::MUTED);
         let you = format!("You are {me}");
         let yw = font::width(&you, 13, Weight::Semibold) as isize;
-        c.rrect(w as isize - yw - 44, 18, yw as usize + 24, 28, 14, ui::accent(), 40);
+        c.rrect(w as isize - yw - 44, 18, yw as usize + 24, 28, 4, ui::accent(), 40);
         font::draw(c, w as isize - yw - 32, 23, &you, 13, Weight::Semibold, ui::WHITE);
 
         // messages, newest at the bottom, as bubbles
@@ -193,8 +193,8 @@ impl Chat {
             }
             let bw = lines.iter().map(|l| font::width(l, 15, Weight::Regular)).max().unwrap_or(0).max(font::width(&m.name, 12, Weight::Semibold) + 50) + 32;
             let bx = if mine { w as isize - 24 - bw as isize } else { 24 };
-            let (bg, a) = if mine { (ui::accent(), 230) } else { (Color::hex(0x2a2e38), 255) };
-            c.rrect(bx, y, bw, bh as usize, 14, bg, a);
+            let (bg, a) = if mine { (ui::accent(), 230) } else { (Color::hex(0x33363c), 255) };
+            c.rrect(bx, y, bw, bh as usize, 4, bg, a);
             let ink = if mine { Color::hex(0x17120c) } else { ui::WHITE };
             let sub = if mine { Color::hex(0x4a3420) } else { ui::MUTED };
             font::draw(c, bx + 16, y + 8, if mine { "You" } else { &m.name }, 12, Weight::Semibold, sub);
@@ -208,7 +208,7 @@ impl Chat {
         drop(r);
 
         // input
-        c.fill_rect(0, h as isize - 68, w, 68, Color::hex(0x1c1f26));
+        c.fill_rect(0, h as isize - 68, w, 68, Color::hex(0x24262b));
         self.input.draw(c, 24, h as isize - 54, w - 48, 40, "Type a message and press Enter   (/name Ali changes your name)", None);
         if waiting > 0 {
             let t = format!("sending {waiting}...");

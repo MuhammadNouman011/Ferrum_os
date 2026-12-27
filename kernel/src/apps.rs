@@ -11,7 +11,7 @@ use crate::gfx::{palette, Color, FontSize};
 use crate::keyboard::Key;
 use crate::task::{self, Mode, State};
 use crate::font::{self, Weight};
-use crate::{allocator, fs, interrupts, memory, term, time, ui};
+use crate::{allocator, interrupts, memory, term, time, ui};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -32,23 +32,24 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Music => (900, 600),
         AppKind::Chat => (760, 600),
         AppKind::Weather => (820, 560),
-        AppKind::Settings => (800, 668),
+        AppKind::Settings => (1000, 680),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
-        AppKind::Browser => (sw.saturating_sub(240).min(1360), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 80).min(740)),
-        AppKind::Assistant => (860, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(720)),
-        AppKind::Security => (900, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(640)),
-        AppKind::Network => (760, sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 70).min(620)),
+        AppKind::Browser => (sw.saturating_sub(240).min(1360), sh.saturating_sub(80).min(740)),
+        AppKind::Assistant => (860, sh.saturating_sub(90).min(720)),
+        AppKind::Security => (900, sh.saturating_sub(70).min(640)),
+        AppKind::Network => (760, sh.saturating_sub(70).min(620)),
     }
 }
 
 pub fn terminal_size(sw: usize, sh: usize) -> (usize, usize) {
-    (sw.saturating_sub(420).min(1180), sh.saturating_sub(desktop::TASKBAR_H + desktop::TOPBAR_H + 90).min(740))
+    (sw.saturating_sub(420).min(1120), sh.saturating_sub(90).min(700))
 }
 
 pub enum App {
-    Terminal { blink: bool },
+    /// remembers its height, to scroll by whole pages
+    Terminal { h: usize },
     Files(Files),
     Monitor(Monitor),
     Notes(crate::apps_editor::Editor),
@@ -72,7 +73,7 @@ pub enum App {
 impl App {
     pub fn new(kind: AppKind) -> App {
         match kind {
-            AppKind::Terminal => App::Terminal { blink: true },
+            AppKind::Terminal => App::Terminal { h: 0 },
             AppKind::Files => App::Files(Files::new()),
             AppKind::Monitor => App::Monitor(Monitor::new()),
             AppKind::Notes => App::Notes(crate::apps_editor::Editor::new()),
@@ -96,7 +97,7 @@ impl App {
 
     /// Apps that lay themselves out from the window size can be maximised.
     pub fn resizable(&self) -> bool {
-        matches!(self, App::Browser(_) | App::Assistant(_) | App::Security(_) | App::Network(_) | App::Games(_) | App::Weather(_))
+        matches!(self, App::Terminal { .. } | App::Browser(_) | App::Assistant(_) | App::Security(_) | App::Network(_) | App::Games(_) | App::Weather(_) | App::Files(_) | App::Notes(_) | App::Chat(_))
     }
 
     /// True while the app is animating or waiting for a download, so the
@@ -118,17 +119,9 @@ impl App {
 
     pub fn render(&mut self, c: &mut Canvas, focused: bool) {
         match self {
-            App::Terminal { blink } => {
-                let (cx, cy) = {
-                    let t = term::TERM.lock();
-                    let Some(t) = t.as_ref() else { return };
-                    c.draw_canvas(&t.canvas, 0, 0);
-                    t.cursor_px()
-                };
-                *blink = (interrupts::ticks() / 500) % 2 == 0;
-                if focused && *blink {
-                    c.fill_rect(cx as isize, cy as isize + 3, SMALL.width(), 14, palette::EMBER);
-                }
+            App::Terminal { h } => {
+                *h = c.h;
+                term::render(c, focused);
             }
             App::Files(f) => f.render(c),
             App::Monitor(m) => m.render(c),
@@ -153,6 +146,11 @@ impl App {
 
     pub fn on_key(&mut self, key: Key) {
         match self {
+            App::Terminal { h } => match key {
+                Key::PageUp => term::scroll(term::page(*h) - 1),
+                Key::PageDown => term::scroll(1 - term::page(*h)),
+                _ => crate::keyboard::route(key, crate::keyboard::Target::Terminal),
+            },
             App::Notes(n) => n.on_key(key),
             App::Games(g) => g.on_key(key),
             App::Clock(k) => k.on_key(key),
@@ -193,6 +191,7 @@ impl App {
     /// The mouse wheel turned over this window (positive = scroll down).
     pub fn on_wheel(&mut self, steps: i32) {
         match self {
+            App::Terminal { .. } => term::scroll(-(steps as isize) * 3),
             App::Browser(b) => b.scroll_by(steps as isize * 90),
             App::Assistant(a) => a.on_wheel(steps),
             App::Chat(m) => m.on_wheel(steps),
@@ -210,6 +209,7 @@ impl App {
     pub fn on_drag(&mut self, x: isize, y: isize) {
         match self {
             App::Paint(p) => p.on_drag(x, y),
+            App::Settings(s) => s.on_drag(x, y),
             App::Browser(b) => b.on_drag(x, y),
             _ => {}
         }
@@ -244,8 +244,8 @@ impl Monitor {
         }
 
         let w = c.w;
-        c.fill(Color::hex(0x12141b));
-        let muted = Color::hex(0x9aa1b2);
+        c.fill(Color::hex(0x1b1d21));
+        let muted = Color::hex(0xa0a5ad);
         let accent = crate::ui::accent();
 
         // three gauges: CPU, RAM, heap
@@ -255,25 +255,25 @@ impl Monitor {
         let ram = st.used_frames * 100 / st.usable_frames.max(1);
         let heap = hu * 100 / ht.max(1);
         let gauges = [
-            ("CPU", cur, alloc::format!("{} procs", task::with(|s| s.tasks.len())), alloc::format!("{} sw/s", self.switch_rate), accent),
-            ("RAM", ram, alloc::format!("{} MiB", st.used_frames * 4 / 1024), alloc::format!("of {} MiB", st.usable_frames * 4 / 1024), Color::hex(0xa78bfa)),
-            ("HEAP", heap, alloc::format!("{} KiB", hu / 1024), alloc::format!("of {} MiB", ht >> 20), Color::hex(0x34d399)),
+            ("CPU", cur, alloc::format!("{}", task::with(|s| s.tasks.len())), String::from("processes"), accent),
+            ("Memory", ram, alloc::format!("{} MiB", st.used_frames * 4 / 1024), alloc::format!("of {} MiB", st.usable_frames * 4 / 1024), accent),
+            ("Kernel heap", heap, alloc::format!("{} KiB", hu / 1024), alloc::format!("of {} MiB", ht >> 20), accent),
         ];
         let gw = (w - 32 - 24) / 3;
         for (i, (label, pct, big, sub, col)) in gauges.iter().enumerate() {
             let x = 16 + (i * (gw + 12)) as isize;
             crate::ui::card(c, x, 16, gw, 118);
-            crate::ui::ring(c, x + 54, 75, 38, 9, *pct, *col, Color::hex(0x2a2f3c));
-            let p = alloc::format!("{pct}%");
-            crate::ui::centered(c, x + 16, 76, 67, &p, SMALL, true, crate::ui::WHITE);
-            c.text(x + 106, 36, label, SMALL, true, *col);
-            c.text(x + 106, 62, big, SMALL, true, crate::ui::WHITE);
-            c.text(x + 106, 84, sub, SMALL, false, muted);
+            c.text(x + 16, 30, label, SMALL, false, muted);
+            font::draw(c, x + 16, 48, &alloc::format!("{pct}%"), 32, Weight::Light, crate::ui::WHITE);
+            let bw = gw - 32;
+            c.fill_rect(x + 16, 94, bw, 4, Color::hex(0x3a3d44));
+            c.fill_rect(x + 16, 94, bw * pct / 100, 4, *col);
+            c.text(x + 16, 104, &alloc::format!("{big} {sub}"), SMALL, false, muted);
         }
 
         // CPU history
         crate::ui::card(c, 16, 146, w - 32, 150);
-        c.text(32, 160, "CPU HISTORY", SMALL, true, muted);
+        c.text(32, 160, "CPU history", SMALL, true, muted);
         let rate = alloc::format!("last 30 s   {} context switches/s", self.switch_rate);
         let rw = Canvas::text_width(&rate, SMALL) as isize;
         c.text(w as isize - 32 - rw, 160, &rate, SMALL, false, muted);
@@ -283,7 +283,7 @@ impl Monitor {
         let py = 308isize;
         let ph = c.h.saturating_sub(py as usize + 16);
         crate::ui::card(c, 16, py, w - 32, ph);
-        let cols = [(32, "PID"), (72, "NAME"), (196, "STATE"), (346, "RING"), (396, "PRI"), (446, "CPU")];
+        let cols = [(32, "PID"), (72, "Name"), (196, "State"), (346, "Ring"), (396, "Prio"), (446, "CPU")];
         for (x, t) in cols {
             c.text(x, py + 14, t, SMALL, true, muted);
         }
@@ -310,7 +310,7 @@ impl Monitor {
             c.text(346, ry + 3, if *mode == Mode::User { "3" } else { "0" }, SMALL, false, muted);
             c.text(396, ry + 3, &alloc::format!("{prio}"), SMALL, false, muted);
             let (bx, bw) = (446isize, w.saturating_sub(446 + 32 + 70));
-            c.rrect(bx, ry + 8, bw, 6, 3, Color::hex(0x2a2f3c), 255);
+            c.rrect(bx, ry + 8, bw, 6, 3, Color::hex(0x383b42), 255);
             let fw = (bw as u32 * (*share).min(1000) / 1000) as usize;
             if fw > 0 {
                 c.rrect(bx, ry + 8, fw.max(6), 6, 3, accent, 255);

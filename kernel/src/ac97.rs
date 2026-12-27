@@ -15,7 +15,7 @@ use x86_64::PhysAddr;
 
 use crate::{fs, memory, net, task};
 
-const RATE: u32 = 48_000;
+pub const RATE: u32 = 48_000;
 const BUFS: usize = 32;
 /// stereo frames per buffer (one 4 KiB page: 1024 frames x 2 channels x 2 bytes)
 const FRAMES: usize = 1024;
@@ -237,7 +237,7 @@ fn parse(line: &str) -> Vec<(u8, u32)> {
 }
 
 /// Phase step per sample for a MIDI note (2^32 = one full wave).
-fn step(midi: u8) -> u32 {
+pub fn step(midi: u8) -> u32 {
     // octave 4 in milli-hertz, C4 .. B4
     const BASE: [u64; 12] = [261_626, 277_183, 293_665, 311_127, 329_628, 349_228, 369_994, 391_995, 415_305, 440_000, 466_164, 493_883];
     let oct = midi as i32 / 12 - 5;
@@ -253,7 +253,7 @@ fn step(midi: u8) -> u32 {
 static SINE: spin::Once<[i16; 256]> = spin::Once::new();
 
 /// A sine table built with Bhaskara's formula (whole numbers only).
-fn sine() -> &'static [i16; 256] {
+pub fn sine() -> &'static [i16; 256] {
     SINE.call_once(|| {
         let mut t = [0i16; 256];
         for (i, v) in t.iter_mut().enumerate() {
@@ -518,9 +518,18 @@ pub fn play(i: usize) {
         }
         Track::Wav(n) => fs::read(n).map_err(|_| "file not found").and_then(|b| load_wav(&b)).map(|(data, rate)| Source::Wav { data, rate, pos: 0 }),
     };
+    start(Some(i), source);
+}
+
+/// Plays finished 48 kHz stereo samples once (the welcome and shutdown music).
+pub fn play_samples(data: Vec<i16>) {
+    start(None, Ok(Source::Wav { data, rate: RATE, pos: 0 }));
+}
+
+fn start(track: Option<usize>, source: Result<Source, &'static str>) {
     let card = CARD.lock();
     let mut p = PLAYER.lock();
-    p.track = Some(i);
+    p.track = track;
     p.written = 0;
     p.ended = false;
     p.after_end = 0;

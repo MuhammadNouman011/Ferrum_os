@@ -6,7 +6,7 @@
 //! kernel binary: there is no disk to load them from.
 
 use crate::canvas::Canvas;
-use crate::gfx::{palette, Color, FontSize};
+use crate::gfx::{Color, FontSize};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 // ---- themes -------------------------------------------------------------------------
@@ -22,11 +22,13 @@ pub struct Theme {
     pub accent: Color,
     /// a picture instead of the painted wallpaper: (full screen, thumbnail), both JPEG
     pub photo: Option<(&'static [u8], &'static [u8])>,
+    /// what the picture shows and who took it (empty for painted ones)
+    pub caption: &'static str,
 }
 
 /// A theme around one of the pictures in `kernel/art`.
 macro_rules! scenic {
-    ($name:literal, $file:literal, $accent:literal) => {
+    ($name:literal, $file:literal, $accent:literal, $caption:literal) => {
         Theme {
             name: $name,
             top: Color::hex(0x10121a),
@@ -38,16 +40,27 @@ macro_rules! scenic {
                 include_bytes!(concat!("../art/", $file, ".jpg")),
                 include_bytes!(concat!("../art/", $file, "-small.jpg")),
             )),
+            caption: $caption,
         }
     };
 }
 
-pub static THEMES: [Theme; 8] = [
-    scenic!("Dunes", "dunes", 0xffa052),
-    scenic!("Mountain lake", "lake", 0x7db4ff),
-    scenic!("Northern lights", "north", 0x4fe3b4),
-    scenic!("Lavender", "lavender", 0xc79bff),
-    scenic!("Silk", "silk", 0xff8f7a),
+/// The first eight are photographs of iron-rich ground: Mars from orbit, and the
+/// Sahara and a sunrise seen from the space station.
+pub static THEMES: [Theme; 16] = [
+    scenic!("Melas", "melas", 0xf08a4b, "Blue dunes in Melas Chasma, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Nili Patera", "nili", 0xf0a184, "Moving dunes in Nili Patera, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Blue dune", "bluedune", 0x6fb1ea, "A blue dune in Lyot Crater, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Slip face", "slipface", 0x7cc0e6, "Bright and dark dunes on Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Ripples", "ripples", 0xe0b896, "A dune among ripples, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Bedrock", "bedrock", 0xe3c2a0, "Dunes crossing bedrock in Nili Patera, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
+    scenic!("Richat", "richat", 0xe9b266, "The Richat Structure, Mauritania, from the space station. NASA"),
+    scenic!("Sunrise", "sunrise", 0xf59a3a, "Sunrise from the space station. NASA"),
+    scenic!("Dunes", "dunes", 0xffa052, ""),
+    scenic!("Mountain lake", "lake", 0x7db4ff, ""),
+    scenic!("Northern lights", "north", 0x4fe3b4, ""),
+    scenic!("Lavender", "lavender", 0xc79bff, ""),
+    scenic!("Silk", "silk", 0xff8f7a, ""),
     Theme {
         name: "Ember",
         top: Color::hex(0x0d0b14),
@@ -56,6 +69,7 @@ pub static THEMES: [Theme; 8] = [
         glow_b: Color::hex(0x7a2bd4),
         accent: Color::hex(0xff9a3c),
         photo: None,
+        caption: "",
     },
     Theme {
         name: "Ocean",
@@ -65,6 +79,7 @@ pub static THEMES: [Theme; 8] = [
         glow_b: Color::hex(0x14d4a4),
         accent: Color::hex(0x38bdf8),
         photo: None,
+        caption: "",
     },
     Theme {
         name: "Aurora",
@@ -74,6 +89,7 @@ pub static THEMES: [Theme; 8] = [
         glow_b: Color::hex(0xc04bff),
         accent: Color::hex(0x5eead4),
         photo: None,
+        caption: "",
     },
 ];
 
@@ -91,19 +107,32 @@ pub fn theme() -> &'static Theme {
     &THEMES[theme_index()]
 }
 
+/// The accent colour: 0 follows the background, the others are fixed.
+pub static ACCENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub const ACCENTS: [(&str, u32); 7] = [
+    ("Ember", 0xf08a4b),
+    ("Straw", 0xe3b04b),
+    ("Moss", 0x8dbf7a),
+    ("Steel", 0xa9b7c4),
+    ("Blue", 0x6fb1ea),
+    ("Violet", 0xb79be0),
+    ("Rose", 0xe88fa0),
+];
+
 pub fn accent() -> Color {
-    theme().accent
+    match ACCENT.load(Ordering::Relaxed) as usize {
+        0 => theme().accent,
+        i => Color::hex(ACCENTS[(i - 1) % ACCENTS.len()].1),
+    }
 }
 
 // ---- shared colours -----------------------------------------------------------------
 
 pub const WIN_BG: Color = Color::hex(0x1b1d22);
-/// window title bars: the same family as the body, a touch lighter when focused
-pub const WIN_BAR: Color = Color::hex(0x24272d);
-pub const WIN_BAR_IDLE: Color = Color::hex(0x1d1f24);
-pub const GLASS: Color = Color::hex(0x15171c);
-/// menus, start, tooltips and notifications
-pub const FLYOUT: Color = Color::hex(0x26292f);
+/// panels inside a window
+pub const CARD: Color = Color::hex(0x24262b);
+/// menus, tooltips and notifications
+pub const FLYOUT: Color = Color::hex(0x1c1e22);
 pub const LINE: Color = Color::hex(0x33363d);
 pub const HAIRLINE: Color = Color::hex(0x383b42);
 pub const WHITE: Color = Color::hex(0xffffff);
@@ -230,10 +259,94 @@ fn glow(c: &mut Canvas, gx: isize, gy: isize, radius: isize, col: Color, max_alp
 
 // ---- widgets --------------------------------------------------------------------------
 
-/// A frosted panel: dark tint over whatever is below, with a bright 1 px rim.
-pub fn glass(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
-    c.rrect(x, y, w, h, r, GLASS, 175);
-    c.rrect_outline(x, y, w, h, r, WHITE, 28);
+/// The background, blurred: what shows through panels. Made once per background.
+static FROST: spin::Mutex<Option<Canvas>> = spin::Mutex::new(None);
+
+/// Blurs `wall`: averages 8 x 8 blocks, smooths those, and scales them up again.
+pub fn make_frost(wall: &Canvas) {
+    const B: usize = 8;
+    let (w, h) = (wall.w.div_ceil(B), wall.h.div_ceil(B));
+    let mut small: alloc::vec::Vec<[i32; 3]> = alloc::vec::Vec::with_capacity(w * h);
+    for by in 0..h {
+        for bx in 0..w {
+            let (mut s, mut n) = ([0i32; 3], 0);
+            for y in (by * B..((by + 1) * B).min(wall.h)).step_by(2) {
+                for p in &wall.px[y * wall.w + bx * B..y * wall.w + ((bx + 1) * B).min(wall.w)] {
+                    s[0] += (p >> 16 & 255) as i32;
+                    s[1] += (p >> 8 & 255) as i32;
+                    s[2] += (p & 255) as i32;
+                    n += 1;
+                }
+            }
+            small.push(s.map(|v| v * 16 / n.max(1)));
+        }
+    }
+    // three passes of a box blur, along rows and then along columns
+    const R: isize = 4;
+    for _ in 0..3 {
+        for (step, len, lines, next) in [(1, w, h, w), (w, h, w, 1)] {
+            let mut line = alloc::vec![[0i32; 3]; len];
+            for l in 0..lines {
+                for (i, v) in line.iter_mut().enumerate() {
+                    *v = small[l * next + i * step];
+                }
+                for i in 0..len {
+                    let mut s = [0i32; 3];
+                    for d in -R..=R {
+                        let v = line[(i as isize + d).clamp(0, len as isize - 1) as usize];
+                        (0..3).for_each(|k| s[k] += v[k]);
+                    }
+                    small[l * next + i * step] = s.map(|v| v / (2 * R as i32 + 1));
+                }
+            }
+        }
+    }
+    let mut out = Canvas::new(wall.w, wall.h, Color::rgb(0, 0, 0));
+    for y in 0..wall.h {
+        let (y0, fy) = (y / B, (y % B) as i32);
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..wall.w {
+            let (x0, fx) = (x / B, (x % B) as i32);
+            let x1 = (x0 + 1).min(w - 1);
+            let mut v = 0u32;
+            for k in 0..3 {
+                let top = small[y0 * w + x0][k] * (8 - fx) + small[y0 * w + x1][k] * fx;
+                let bot = small[y1 * w + x0][k] * (8 - fx) + small[y1 * w + x1][k] * fx;
+                v = v << 8 | ((top * (8 - fy) + bot * fy) / 1024).clamp(0, 255) as u32;
+            }
+            out.px[y * wall.w + x] = v;
+        }
+    }
+    *FROST.lock() = Some(out);
+}
+
+/// A panel on the screen canvas: the blurred background under `tint` (opacity `a`),
+/// or the plain tint when see-through panels are switched off.
+#[allow(clippy::too_many_arguments)]
+pub fn frost(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize, tint: Color, a: u32) {
+    let g = FROST.lock();
+    match g.as_ref() {
+        Some(f) if crate::prefs::GLASS.load(Ordering::Relaxed) && f.w == c.w && f.h == c.h => {
+            let t = crate::canvas::pack(tint);
+            let ri = r as isize;
+            for ty in 0..h as isize {
+                let py = y + ty;
+                if py < 0 || py >= c.h as isize {
+                    continue;
+                }
+                let cy = if ty < ri { ri - ty } else if ty >= h as isize - ri { ty - (h as isize - ri - 1) } else { 0 };
+                let row = py as usize * c.w;
+                for px in x.max(0)..(x + w as isize).min(c.w as isize) {
+                    let tx = px - x;
+                    let i = row + px as usize;
+                    let v = crate::canvas::blend_px(f.px[i], t, a);
+                    let cx = if cy == 0 { 0 } else if tx < ri { ri - tx } else if tx >= w as isize - ri { tx - (w as isize - ri - 1) } else { 0 };
+                    c.px[i] = if cx == 0 { v } else { crate::canvas::blend_px(c.px[i], v, crate::canvas::corner_coverage(cx, cy, ri) as u32) };
+                }
+            }
+        }
+        _ => c.rrect(x, y, w, h, r, tint, 255),
+    }
 }
 
 /// A rounded push button. Returns nothing; hit-testing is done by the caller
@@ -247,10 +360,7 @@ pub fn button(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, label: &st
     } else {
         bg.mix(WHITE, 36) // hover
     };
-    c.rrect(x, y, w, h, 8, bg, 255);
-    if hot {
-        c.rrect_outline(x, y, w, h, 8, accent(), 200);
-    }
+    c.rrect(x, y, w, h, 4, bg, 255);
     let tw = Canvas::text_width(label, FontSize::Small) as isize;
     c.text(x + (w as isize - tw) / 2, y + (h as isize - 16) / 2, label, FontSize::Small, true, fg);
 }
@@ -425,12 +535,88 @@ struct CachedIcon {
 
 static ICONS: spin::Mutex<alloc::vec::Vec<CachedIcon>> = spin::Mutex::new(alloc::vec::Vec::new());
 
+/// In the Ferrum view app icons are tiles of the periodic table; everything else,
+/// and every icon in the other views, is a picture.
+fn element_of(which: Icon) -> Option<&'static crate::elements::Element> {
+    use crate::desktop::AppKind;
+    use crate::prefs::{view, View};
+    if view() != View::Ferrum {
+        return None;
+    }
+    AppKind::ALL.iter().find(|k| k.icon() == which).map(|k| crate::elements::of(*k))
+}
+
+// ---- line symbols -----------------------------------------------------------------------
+
+/// Every symbol in `art/glyphs.a8`, in file order (tools/make_glyphs.py).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[allow(dead_code)]
+pub enum Glyph {
+    Wifi,
+    WifiOff,
+    Shield,
+    ShieldOff,
+    Speaker,
+    Mute,
+    Moon,
+    Theme,
+    Quiet,
+    Image,
+    Camera,
+    Bright,
+    Power,
+    Lock,
+    Restart,
+    Search,
+    Eye,
+    Go,
+    Person,
+    Delete,
+    Add,
+    Document,
+    Code,
+    Close,
+    Desktop,
+    Console,
+    Info,
+}
+
+static GLYPH_ART: &[u8] = include_bytes!("../art/glyphs.a8");
+
+/// Draws a 20 x 20 line symbol.
+pub fn glyph(c: &mut Canvas, x: isize, y: isize, which: Glyph, col: Color) {
+    for (n, &a) in GLYPH_ART[which as usize * 400..][..400].iter().enumerate() {
+        if a > 0 {
+            c.blend(x + (n % 20) as isize, y + (n / 20) as isize, col, a);
+        }
+    }
+}
+
+/// An on/off switch, 44 x 24.
+pub fn switch(c: &mut Canvas, x: isize, y: isize, on: bool) {
+    c.rrect(x, y, 44, 24, 4, if on { accent() } else { Color::hex(0x43474e) }, 255);
+    c.rrect(if on { x + 23 } else { x + 3 }, y + 3, 18, 18, 2, if on { Color::hex(0x17120c) } else { Color::hex(0xc9cdd3) }, 255);
+}
+
+/// A slider `w` wide around the line y; `pct` is 0..=100.
+pub fn slider(c: &mut Canvas, x: isize, y: isize, w: usize, pct: usize) {
+    c.fill_rect(x, y - 2, w, 4, Color::hex(0x43474e));
+    let fill = w * pct.min(100) / 100;
+    c.fill_rect(x, y - 2, fill, 4, accent());
+    c.rrect(x + fill as isize - 5, y - 10, 10, 20, 2, WHITE, 255);
+}
+
 /// Draws an icon `size` pixels square at (x, y). Each size is scaled down once
 /// and then reused from a cache.
 pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
     if deferring(c) {
         DEFERRED.lock().push(Deferred::Icon(x, y, size, which));
         return;
+    }
+    if let Some(e) = element_of(which) {
+        let fill = if which == Icon::About { crate::elements::HOT } else { e.group.color() };
+        return crate::elements::icon(c, x, y, size, e.symbol, fill);
     }
     let mut cache = ICONS.lock();
     let i = match cache.iter().position(|e| e.which == which && e.size == size) {
@@ -608,16 +794,15 @@ fn sin_cos(x: f32) -> (f32, f32) {
 /// Returns its width.
 pub fn pill(c: &mut Canvas, x: isize, y: isize, text: &str, col: Color) -> usize {
     let w = Canvas::text_width(text, FontSize::Small) + 26;
-    c.rrect(x, y, w, 22, 11, col, 45);
+    c.rrect(x, y, w, 22, 3, col, 45);
     c.disc(x + 10, y + 11, 3, col, 255);
     c.text(x + 18, y + 3, text, FontSize::Small, false, col.mix(WHITE, 90));
     w
 }
 
-/// A card: slightly lighter rounded panel with a faint rim.
+/// A card: a slightly lighter panel.
 pub fn card(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize) {
-    c.rrect(x, y, w, h, 12, Color::hex(0x1b1f2b), 255);
-    c.rrect_outline(x, y, w, h, 12, WHITE, 14);
+    c.rrect(x, y, w, h, 4, CARD, 255);
 }
 
 /// Smooth area chart of `vals` (0..=100) inside a box: a gradient fill that

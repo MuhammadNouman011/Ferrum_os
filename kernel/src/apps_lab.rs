@@ -13,9 +13,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 const SMALL: FontSize = FontSize::Small;
-const MUTED: Color = Color::hex(0x9aa1b2);
-const CARD: Color = Color::hex(0x1b1f2b);
-const BG: Color = Color::hex(0x12141b);
+const MUTED: Color = Color::hex(0xa0a5ad);
+const CARD: Color = Color::hex(0x24262b);
+const BG: Color = Color::hex(0x1b1d21);
 const DARK_INK: Color = Color::hex(0x14100c);
 const GREEN: Color = Color::hex(0x4ade80);
 const YELLOW: Color = Color::hex(0xfacc15);
@@ -135,13 +135,12 @@ impl Lab {
     pub fn render(&mut self, c: &mut Canvas) {
         c.fill(BG);
         // sidebar with the three experiments
-        c.fill_rect(0, 0, SIDE_W, c.h, Color::hex(0x171a23));
+        c.fill_rect(0, 0, SIDE_W, c.h, Color::hex(0x202226));
         for (i, (t, title, sub)) in TABS.iter().enumerate() {
             let y = 20 + i as isize * 64;
             let on = *t == self.tab;
             if on {
-                c.rrect(10, y, SIDE_W - 20, 56, 12, ui::accent(), 40);
-                c.rrect(10, y + 14, 4, 28, 2, ui::accent(), 255);
+                c.rrect(10, y, SIDE_W - 20, 56, 4, Color::hex(0x32353b), 255);
             }
             c.text(26, y + 10, title, SMALL, true, if on { ui::WHITE } else { Color::hex(0xc8ccd6) });
             c.text(26, y + 30, sub, SMALL, false, MUTED);
@@ -172,25 +171,24 @@ impl Lab {
         let safe_on = running && mode == PcMode::Safe;
         let race_on = running && mode == PcMode::Race;
         ui::button(c, px, 64, 170, 34, "With semaphores", if safe_on { GREEN } else { ui::accent() }, DARK_INK);
-        ui::button(c, px + 180, 64, 170, 34, "Without locks", if race_on { RED } else { Color::hex(0x3a2228) }, if race_on { DARK_INK } else { Color::hex(0xff9b9b) });
-        ui::button(c, px + 360, 64, 90, 34, "Stop", Color::hex(0x2a2f3c), ui::WHITE);
+        ui::button(c, px + 180, 64, 170, 34, "Without locks", if race_on { RED } else { Color::hex(0x41282a) }, if race_on { DARK_INK } else { Color::hex(0xff9b9b) });
+        ui::button(c, px + 360, 64, 90, 34, "Stop", Color::hex(0x383b42), ui::WHITE);
 
         // the buffer
         let by = 126;
         let slot = 64isize;
-        c.text(px, by, "BUFFER", SMALL, true, MUTED);
+        c.text(px, by, "Buffer", SMALL, true, MUTED);
         for (i, s) in buf.iter().enumerate() {
             let x = px + i as isize * (slot + 8);
             let y = by + 24;
             match s {
                 Some(item) => {
-                    c.rrect(x, y, slot as usize, slot as usize, 12, ui::accent(), 255);
-                    c.rrect(x + 2, y + 2, slot as usize - 4, slot as usize / 2, 10, ui::WHITE, 30);
+                    c.rrect(x, y, slot as usize, slot as usize, 4, ui::accent(), 255);
                     let t = alloc::format!("{item}");
                     ui::centered(c, x, slot as usize, y + 24, &t, SMALL, true, DARK_INK);
                 }
                 None => {
-                    c.rrect(x, y, slot as usize, slot as usize, 12, CARD, 255);
+                    c.rrect(x, y, slot as usize, slot as usize, 4, CARD, 255);
                     c.rrect_outline(x, y, slot as usize, slot as usize, 12, ui::WHITE, 25);
                 }
             }
@@ -209,11 +207,11 @@ impl Lab {
 
         // processes
         let cy = by + 150;
-        c.text(px, cy, "PROCESSES", SMALL, true, MUTED);
+        c.text(px, cy, "Processes", SMALL, true, MUTED);
         let names = ["producer-A", "producer-B", "consumer"];
         for (i, name) in names.iter().enumerate() {
             let x = px + i as isize * 212;
-            c.rrect(x, cy + 22, 200, 64, 12, CARD, 255);
+            c.rrect(x, cy + 22, 200, 64, 4, CARD, 255);
             c.text(x + 14, cy + 32, name, SMALL, true, ui::WHITE);
             let st = match pids.get(i) {
                 Some(&p) if running => oslab::proc_state(p),
@@ -224,9 +222,9 @@ impl Lab {
 
         // semaphores + verdict
         let sy = cy + 104;
-        c.text(px, sy, "COUNTERS", SMALL, true, MUTED);
+        c.text(px, sy, "Counters", SMALL, true, MUTED);
         let line = alloc::format!("produced {produced}    consumed {consumed}    count variable = {count}    really in buffer = {actual}");
-        c.text(px, sy + 22, &line, SMALL, false, Color::hex(0xd8dbe3));
+        c.text(px, sy + 22, &line, SMALL, false, Color::hex(0xdcdfe3));
         if let Some((e, f, m)) = sems {
             let sems_v: Vec<(String, i32, usize)> = semaphore::SEMS
                 .lock()
@@ -250,7 +248,7 @@ impl Lab {
             ("No lock yet no error... give it a few seconds", YELLOW)
         };
         let vy = c.h as isize - 50;
-        c.rrect(px, vy, c.w - px as usize - 20, 34, 10, col, 40);
+        c.rrect(px, vy, c.w - px as usize - 20, 34, 4, col, 40);
         c.text(px + 14, vy + 9, msg, SMALL, true, col.mix(ui::WHITE, 80));
         if lost > 0 {
             let t = alloc::format!("{lost} items lost");
@@ -263,7 +261,7 @@ impl Lab {
         let px = SIDE_W as isize + 20;
         Self::header(c, "Deadlock", "alice: lock R1 then R2   |   bob: lock R2 then R1");
         ui::button(c, px, 64, 170, 34, "Cause deadlock", ui::accent(), DARK_INK);
-        ui::button(c, px + 180, 64, 90, 34, "Reset", Color::hex(0x2a2f3c), ui::WHITE);
+        ui::button(c, px + 180, 64, 90, 34, "Reset", Color::hex(0x383b42), ui::WHITE);
 
         // resource allocation graph, from the live kernel state
         let (locks, pids, log) = {
@@ -274,7 +272,7 @@ impl Lab {
         let gy = 116;
         let gw = 360usize;
         let gh = 300usize;
-        c.rrect(gx, gy, gw, gh, 14, CARD, 255);
+        c.rrect(gx, gy, gw, gh, 4, CARD, 255);
         c.text(gx + 14, gy + 10, "WAIT-FOR GRAPH (live)", SMALL, true, MUTED);
         let alice = (gx + 70, gy + 160);
         let bob = (gx + gw as isize - 70, gy + 160);
@@ -319,13 +317,13 @@ impl Lab {
             arrow(c, a.0 + if pi == 0 { 20 } else { -20 }, a.1 + if ri == 0 { -18 } else { 18 }, b.0 + if pi == 0 { -26 } else { 26 }, b.1, col, true);
         }
         for (ri, (x, y)) in pos_r.iter().enumerate() {
-            c.rrect(x - 26, y - 22, 52, 44, 8, Color::hex(0x2a2f3c), 255);
+            c.rrect(x - 26, y - 22, 52, 44, 8, Color::hex(0x383b42), 255);
             ui::centered(c, x - 26, 52, y - 8, if ri == 0 { "R1" } else { "R2" }, SMALL, true, ui::WHITE);
         }
         for (pi, (x, y)) in pos_p.iter().enumerate() {
-            let col = if !alive[pi] && locks.is_some() { Color::hex(0x3a3f4c) } else if cycle.is_some() { RED } else { ui::accent() };
+            let col = if !alive[pi] && locks.is_some() { Color::hex(0x43474e) } else if cycle.is_some() { RED } else { ui::accent() };
             c.disc(*x, *y, 30, col, 255);
-            c.disc(*x, *y, 27, Color::hex(0x161922), 255);
+            c.disc(*x, *y, 27, Color::hex(0x1b1d21), 255);
             ui::centered(c, x - 30, 60, y - 8, if pi == 0 { "alice" } else { "bob" }, SMALL, true, ui::WHITE);
             if !alive[pi] && locks.is_some() {
                 c.stroke(x - 18, y - 18, x + 18, y + 18, 3, RED);
@@ -343,15 +341,15 @@ impl Lab {
         // event log
         let lx = gx + gw as isize + 16;
         let lw = c.w - lx as usize - 20;
-        c.rrect(lx, gy, lw, gh + 30, 14, CARD, 255);
-        c.text(lx + 14, gy + 10, "WHAT HAPPENED", SMALL, true, MUTED);
+        c.rrect(lx, gy, lw, gh + 30, 4, CARD, 255);
+        c.text(lx + 14, gy + 10, "What happened", SMALL, true, MUTED);
         if log.is_empty() {
             c.text(lx + 14, gy + 40, "press 'Cause deadlock'", SMALL, false, MUTED);
         }
         let cols = (lw - 28) / SMALL.width();
         let mut row = 0;
         for line in log.iter() {
-            let col = if line.contains("DETECTOR") { RED } else if line.contains("finished") { GREEN } else { Color::hex(0xd8dbe3) };
+            let col = if line.contains("Detector") { RED } else if line.contains("finished") { GREEN } else { Color::hex(0xdcdfe3) };
             for part in desktop::wrap(line, cols) {
                 let y = gy + 38 + row * 18;
                 if y < gy + gh as isize + 10 {
@@ -366,18 +364,18 @@ impl Lab {
             _ => ("The kernel checks the wait-for graph for cycles every 200 ms", MUTED),
         };
         let vy = c.h as isize - 50;
-        c.rrect(px, vy, c.w - px as usize - 20, 34, 10, col, 40);
+        c.rrect(px, vy, c.w - px as usize - 20, 34, 4, col, 40);
         c.text(px + 14, vy + 9, msg, SMALL, true, col.mix(ui::WHITE, 80));
     }
 
     fn paging(&mut self, c: &mut Canvas) {
         let px = SIDE_W as isize + 20;
         Self::header(c, "Page Replacement", "which page leaves memory when a new one is needed?");
-        ui::button(c, px, 64, 34, 34, "-", Color::hex(0x2a2f3c), ui::WHITE);
+        ui::button(c, px, 64, 34, 34, "-", Color::hex(0x383b42), ui::WHITE);
         let ft = alloc::format!("{} frames", self.frames);
         ui::centered(c, px + 34, 86, 73, &ft, SMALL, true, ui::WHITE);
-        ui::button(c, px + 120, 64, 34, 34, "+", Color::hex(0x2a2f3c), ui::WHITE);
-        let (a, b) = if self.belady { (Color::hex(0x2a2f3c), ui::accent()) } else { (ui::accent(), Color::hex(0x2a2f3c)) };
+        ui::button(c, px + 120, 64, 34, 34, "+", Color::hex(0x383b42), ui::WHITE);
+        let (a, b) = if self.belady { (Color::hex(0x383b42), ui::accent()) } else { (ui::accent(), Color::hex(0x383b42)) };
         ui::button(c, px + 180, 64, 110, 34, "Textbook", a, if self.belady { ui::WHITE } else { DARK_INK });
         ui::button(c, px + 300, 64, 110, 34, "Belady", b, if self.belady { DARK_INK } else { ui::WHITE });
 
@@ -431,8 +429,8 @@ impl Lab {
                 c.text(bx, yy, algo.name(), SMALL, true, ui::WHITE);
                 let w = bw * f / maxf;
                 let col = [RED, YELLOW, GREEN][i];
-                c.rrect(bx, yy + 20, bw, 14, 7, CARD, 255);
-                c.rrect(bx, yy + 20, w.max(14), 14, 7, col, 255);
+                c.rrect(bx, yy + 20, bw, 14, 2, CARD, 255);
+                c.rrect(bx, yy + 20, w.max(14), 14, 2, col, 255);
                 let t = alloc::format!("{f}");
                 c.text(bx + w as isize + 6, yy + 18, &t, SMALL, true, col);
             }
@@ -523,17 +521,17 @@ impl TaskManager {
             (alloc::format!("{}", rows.len()), "processes"),
             (alloc::format!("{}%", busy / 10), "CPU busy"),
             (alloc::format!("{}", switches), "context switches"),
-            (String::from(if policy == task::Policy::RoundRobin { "RR" } else { "PRIO" }), "scheduler"),
+            (String::from(if policy == task::Policy::RoundRobin { "RR" } else { "Prio" }), "scheduler"),
         ];
         let cw = (c.w - 40 - 3 * 10) / 4;
         for (i, (v, label)) in cards.iter().enumerate() {
             let x = 20 + i as isize * (cw as isize + 10);
-            c.rrect(x, 14, cw, 58, 12, CARD, 255);
+            c.rrect(x, 14, cw, 58, 4, CARD, 255);
             c.text(x + 14, 20, v, FontSize::Medium, true, ui::accent());
             c.text(x + 14, 48, label, SMALL, false, MUTED);
         }
 
-        let head = ["PID", "NAME", "STATE", "", "PRIORITY", "CPU"];
+        let head = ["PID", "Name", "State", "", "Priority", "CPU"];
         let hx = [28isize, 80, 200, 0, 330, 440];
         for (t, x) in head.iter().zip(hx) {
             c.text(x, TOP - 18, t, SMALL, true, MUTED);
@@ -549,7 +547,7 @@ impl TaskManager {
             if Some(*pid) == self.selected {
                 c.rrect(14, y, c.w - 28, ROW_H as usize - 4, 8, ui::accent(), 40);
             } else if i % 2 == 0 {
-                c.rrect(14, y, c.w - 28, ROW_H as usize - 4, 8, Color::hex(0x161922), 255);
+                c.rrect(14, y, c.w - 28, ROW_H as usize - 4, 8, Color::hex(0x1b1d21), 255);
             }
             let t = alloc::format!("{pid}");
             c.text(28, y + 7, &t, SMALL, true, ui::WHITE);
@@ -559,10 +557,10 @@ impl TaskManager {
             }
             let st = state.name();
             pill(c, 196, y + 2, st, state_color(st));
-            ui::button(c, 330, y + 2, 26, 24, "-", Color::hex(0x2a2f3c), ui::WHITE);
+            ui::button(c, 330, y + 2, 26, 24, "-", Color::hex(0x383b42), ui::WHITE);
             let pt = alloc::format!("{prio}");
             ui::centered(c, 356, 36, y + 7, &pt, SMALL, true, ui::WHITE);
-            ui::button(c, 392, y + 2, 26, 24, "+", Color::hex(0x2a2f3c), ui::WHITE);
+            ui::button(c, 392, y + 2, 26, 24, "+", Color::hex(0x383b42), ui::WHITE);
             let bw = c.w as isize - 440 - 80;
             c.rrect(440, y + 10, bw as usize, 8, 4, CARD, 255);
             let fw = (bw as u32 * (*share).min(1000) / 1000) as usize;
@@ -571,7 +569,7 @@ impl TaskManager {
             c.text(c.w as isize - 72, y + 6, &t, SMALL, false, Color::hex(0xc8ccd6));
         }
 
-        c.fill_rect(0, by - 8, c.w, 1, Color::hex(0x23283a));
+        c.fill_rect(0, by - 8, c.w, 1, Color::hex(0x2e3136));
         c.text(20, by + 9, &self.note, SMALL, false, MUTED);
         let can_end = self.selected.is_some_and(|p| p > 3);
         ui::button(
@@ -581,7 +579,7 @@ impl TaskManager {
             130,
             34,
             "End task",
-            if can_end { RED } else { Color::hex(0x2a2f3c) },
+            if can_end { RED } else { Color::hex(0x383b42) },
             if can_end { DARK_INK } else { MUTED },
         );
         let _ = palette::TEXT;

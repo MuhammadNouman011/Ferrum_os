@@ -34,9 +34,9 @@ pub enum FsError {
     BadName,
 }
 
-/// Files that hold sign-in data: saved on the disk like the others, but no app,
+/// Files that hold sign-in data and settings: saved on the disk like the others, but no app,
 /// shell command or web page can list, read, change or delete them.
-const SYSTEM: [&str; 2] = [".login", ".face"];
+const SYSTEM: [&str; 3] = [".login", ".face", ".settings"];
 
 fn is_system(name: &str) -> bool {
     SYSTEM.contains(&name)
@@ -79,7 +79,7 @@ pub fn init() {
         files.push(File { name: String::from(name), data: Vec::from(data), modified: 0, builtin: true });
     }
     // the scenic wallpapers, so the Files app has pictures to show
-    for t in crate::ui::THEMES.iter() {
+    for t in crate::ui::THEMES.iter().filter(|t| t.caption.is_empty()) {
         if let Some((full, _)) = t.photo {
             let mut name: String = t.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
             name.push_str(".jpg");

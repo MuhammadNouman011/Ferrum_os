@@ -8,7 +8,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-const PROMPT_USER: &str = "root@ferrum";
 const CTRL_C: char = '\u{3}';
 
 /// Set by the desktop when the terminal window has keyboard focus.
@@ -24,7 +23,7 @@ pub fn run() {
         if line.is_empty() {
             continue;
         }
-        if history.last().map(|h| h.as_str()) != Some(line) {
+        if keeps(line) && history.last().map(|h| h.as_str()) != Some(line) {
             history.push(String::from(line));
         }
         execute(line);
@@ -32,17 +31,16 @@ pub fn run() {
 }
 
 fn banner() {
-    tcolor!(palette::EMBER, "\n  Fe  ");
-    tcolor!(palette::TEXT, "Ferrum OS v{} ", crate::VERSION);
-    tcolor!(palette::DIM, "- a real kernel, written in Rust\n");
-    tcolor!(palette::DIM, "      type 'help' for commands, 'demo' for the guided tour\n\n");
+    let st = memory::stats();
+    tcolor!(palette::EMBER, "Ferrum OS {}", crate::VERSION);
+    tcolor!(palette::DIM, "   {} of {} MiB in use\n", st.used_frames * 4 / 1024, st.usable_frames * 4 / 1024);
+    tcolor!(palette::DIM, "Type help for the commands. Tab completes, the arrows recall, the mouse wheel scrolls back.\n\n");
 }
 
 fn prompt() {
-    tcolor!(palette::OK, "{PROMPT_USER}");
-    tcolor!(palette::DIM, ":");
-    tcolor!(palette::EMBER, "~");
-    tprint!("$ ");
+    tcolor!(palette::OK, "ferrum");
+    tcolor!(palette::DIM, " ~ ");
+    tcolor!(palette::EMBER, "\u{203a} ");
 }
 
 static SEEN_ALERT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -67,72 +65,200 @@ fn next_key() -> Key {
     }
 }
 
+/// Commands that take a password: they are never remembered or suggested.
+const SECRET: [&str; 4] = ["passwd", "encrypt", "decrypt", "pwcheck"];
+/// Longest command line, in characters.
+const MAX_LINE: usize = 200;
+
+/// Whether a command may be kept in the history.
+fn keeps(line: &str) -> bool {
+    !line.split(|c: char| c.is_whitespace() || c == '|').any(|w| SECRET.contains(&w))
+}
+
+fn known(word: &str) -> bool {
+    COMMANDS.contains(&word) || ALIASES.contains(&word) || FILTERS.contains(&word)
+}
+
+/// The rest of the line that is probably meant: from the newest matching command
+/// in the history, or a command name while the first word is typed.
+fn suggest(line: &str, history: &[String]) -> String {
+    if line.is_empty() {
+        return String::new();
+    }
+    if let Some(h) = history.iter().rev().find(|h| h.len() > line.len() && h.starts_with(line)) {
+        return String::from(&h[line.len()..]);
+    }
+    if line.contains(' ') {
+        return String::new();
+    }
+    COMMANDS.iter().find(|c| c.len() > line.len() && c.starts_with(line)).map(|c| String::from(&c[line.len()..])).unwrap_or_default()
+}
+
+/// Cuts a command line into pieces with their colours.
+fn colours(line: &str) -> Vec<(&str, crate::gfx::Color)> {
+    let class = |c: char| if c.is_whitespace() { 0 } else if matches!(c, '|' | '>' | '&') { 1 } else { 2 };
+    let mut parts = Vec::new();
+    let mut command = true; // the next word is a command name
+    let mut start = 0;
+    while start < line.len() {
+        let kind = line[start..].chars().next().map_or(0, class);
+        let end = line[start..].char_indices().find(|(_, c)| class(*c) != kind).map_or(line.len(), |(i, _)| start + i);
+        let word = &line[start..end];
+        let col = match kind {
+            1 => {
+                command = word.contains('|');
+                palette::EMBER
+            }
+            2 if command => {
+                command = false;
+                let prefix = |w: &&&str| w.starts_with(word);
+                if known(word) {
+                    palette::OK
+                } else if end == line.len() && COMMANDS.iter().chain(ALIASES).chain(FILTERS).find(prefix).is_some() {
+                    palette::TEXT
+                } else {
+                    palette::ERR
+                }
+            }
+            2 if word.starts_with('-') => palette::EMBER,
+            _ => palette::TEXT,
+        };
+        parts.push((word, col));
+        start = end;
+    }
+    parts
+}
+
+/// What the word before the cursor could become: the letters all choices share
+/// beyond it, and the choices themselves.
+fn complete(before: &str) -> (String, Vec<String>) {
+    let start = before.rfind(|c: char| c.is_whitespace() || matches!(c, '|' | '>')).map_or(0, |i| i + 1);
+    let word = &before[start..];
+    let ahead = before[..start].trim_end();
+    let choices: Vec<String> = if ahead.is_empty() {
+        COMMANDS.iter().filter(|c| c.starts_with(word)).map(|c| String::from(*c)).collect()
+    } else if ahead.ends_with('|') {
+        FILTERS.iter().filter(|c| c.starts_with(word)).map(|c| String::from(*c)).collect()
+    } else {
+        fs::list().into_iter().map(|(n, _)| n).filter(|n| n.starts_with(word)).collect()
+    };
+    if (word.is_empty() && ahead.is_empty()) || choices.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut common = choices[0].clone();
+    for c in &choices[1..] {
+        while !c.starts_with(common.as_str()) {
+            common.pop();
+        }
+    }
+    let mut add = String::from(&common[word.len()..]);
+    if choices.len() == 1 {
+        add.push(' ');
+    }
+    (add, choices)
+}
+
+/// Reads one command with full editing: the terminal shows it live.
 fn read_line(history: &mut [String]) -> String {
-    let mut line = String::new();
-    let mut hist_idx = history.len();
+    let mut line: Vec<char> = Vec::new();
+    let mut cur = 0usize;
+    let mut hist = history.len();
+    // what was being typed before looking through the history
+    let mut draft: Vec<char> = Vec::new();
     loop {
-        let key = next_key();
-        match key {
+        let text: String = line.iter().collect();
+        let ghost = if cur == line.len() { suggest(&text, history) } else { String::new() };
+        term::show_input(&colours(&text), cur, &ghost);
+        match next_key() {
             Key::Enter => {
-                tprintln!();
-                return line;
-            }
-            Key::Backspace => {
-                if line.pop().is_some() {
-                    tprint!("\u{8}");
-                }
-            }
-            Key::Up | Key::Down => {
-                if history.is_empty() {
-                    continue;
-                }
-                hist_idx = match key {
-                    Key::Up => hist_idx.saturating_sub(1),
-                    _ => (hist_idx + 1).min(history.len()),
-                };
-                for _ in 0..line.chars().count() {
-                    tprint!("\u{8}");
-                }
-                line = history.get(hist_idx).cloned().unwrap_or_default();
-                tprint!("{line}");
-            }
-            Key::Tab => {
-                // complete the command name
-                if !line.contains(' ') && !line.is_empty() {
-                    let matches: Vec<&str> = COMMANDS.iter().copied().filter(|c| c.starts_with(line.as_str())).collect();
-                    if matches.len() == 1 {
-                        let rest = &matches[0][line.len()..];
-                        tprint!("{rest} ");
-                        line.push_str(rest);
-                        line.push(' ');
-                    } else if matches.len() > 1 {
-                        tprintln!();
-                        tcolor!(palette::DIM, "{}
-", matches.join("  "));
-                        prompt();
-                        tprint!("{line}");
-                    }
-                }
+                term::show_input(&colours(&text), cur, "");
+                term::accept_input();
+                return text;
             }
             Key::Char(CTRL_C) => {
-                tprintln!("^C");
+                term::accept_input();
+                tcolor!(palette::DIM, "^C\n");
                 return String::new();
             }
-            Key::Char(c) if !c.is_control() && line.len() < 200 => {
-                line.push(c);
-                tprint!("{c}");
+            Key::Backspace if cur > 0 => {
+                cur -= 1;
+                line.remove(cur);
+            }
+            Key::Delete if cur < line.len() => {
+                line.remove(cur);
+            }
+            Key::Left => cur = cur.saturating_sub(1),
+            Key::Right if cur < line.len() => cur += 1,
+            Key::Right | Key::End | Key::Char('\u{5}') => {
+                if cur == line.len() {
+                    line.extend(ghost.chars());
+                    line.truncate(MAX_LINE);
+                }
+                cur = line.len();
+            }
+            Key::Home | Key::Char('\u{1}') => cur = 0,
+            // Ctrl+U, Ctrl+W, Ctrl+L: clear the line, a word, the screen
+            Key::Char('\u{15}') => {
+                line.clear();
+                cur = 0;
+            }
+            Key::Char('\u{17}') => {
+                let mut from = cur;
+                while from > 0 && line[from - 1] == ' ' {
+                    from -= 1;
+                }
+                while from > 0 && line[from - 1] != ' ' {
+                    from -= 1;
+                }
+                line.drain(from..cur);
+                cur = from;
+            }
+            Key::Char('\u{c}') => term::clear_above(),
+            key @ (Key::Up | Key::Down) => {
+                let next = if key == Key::Up { hist.saturating_sub(1) } else { (hist + 1).min(history.len()) };
+                if next != hist {
+                    if hist == history.len() {
+                        draft = core::mem::take(&mut line);
+                    }
+                    hist = next;
+                    line = history.get(hist).map_or_else(|| draft.clone(), |h| h.chars().collect());
+                    cur = line.len();
+                }
+            }
+            Key::Tab => {
+                let before: String = line[..cur].iter().collect();
+                let (add, choices) = complete(&before);
+                if !add.is_empty() && line.len() + add.chars().count() <= MAX_LINE {
+                    for c in add.chars() {
+                        line.insert(cur, c);
+                        cur += 1;
+                    }
+                } else if choices.len() > 1 {
+                    term::show_input(&colours(&text), cur, "");
+                    term::accept_input();
+                    tcolor!(palette::DIM, "{}\n", choices.join("  "));
+                    prompt();
+                }
+            }
+            Key::Char(c) if !c.is_control() && line.len() < MAX_LINE => {
+                line.insert(cur, c);
+                cur += 1;
             }
             _ => {}
         }
     }
 }
 
+/// Other names `execute_one` accepts, and the commands that go after a `|`.
+const ALIASES: &[&str] = &["cls", "about", "free", "sync", "ip", "dig", "curl", "web", "nmap", "fw", "ask", "poweroff"];
+const FILTERS: &[&str] = &["grep", "head", "tail", "sort", "uniq", "wc"];
+
 const COMMANDS: &[&str] = &[
     "help", "clear", "fetch", "ps", "kill", "run", "progs", "vmmap", "elf", "lsusb", "mem", "sched", "nice", "uptime", "ls", "cat", "write",
     "append", "touch", "rm", "echo", "crash", "hack", "bomb", "spin", "demo", "pc", "deadlock", "pagesim", "sem",
-    "xray", "open", "theme", "panic", "reboot", "shutdown", "schedsim", "banker", "disksim", "memalloc", "philo", "rw",
+    "xray", "open", "theme", "view", "panic", "reboot", "shutdown", "schedsim", "banker", "disksim", "memalloc", "philo", "rw",
     "ifconfig", "ping", "nslookup", "wget", "browse", "lspci", "portscan", "firewall", "sha256", "hash", "encrypt",
-    "decrypt", "passwd", "pwcheck", "seclog", "audit", "lock", "ai",
+    "decrypt", "passwd", "pwcheck", "seclog", "audit", "lock", "ai", "save", "disk", "perf",
 ];
 
 /// Runs a line that may hold pipes (`ps | grep shell`) and a redirect (`ls > list.txt`).
@@ -213,7 +339,7 @@ fn execute_one(line: &str) {
     let cmd = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();
     match cmd {
-        "help" => help(),
+        "help" => help(args.first().copied().unwrap_or("")),
         "clear" | "cls" => term::clear(),
         "fetch" | "about" => fetch(),
         "ps" => ps(),
@@ -292,6 +418,7 @@ fn execute_one(line: &str) {
         "ai" | "ask" => crate::netcmd::ask(&args),
         "open" => open_app(&args),
         "theme" => theme(&args),
+        "view" => view(&args),
         "panic" => kernel_panic(&args),
         "reboot" => reboot(),
         "shutdown" | "poweroff" => shutdown(),
@@ -302,75 +429,97 @@ fn execute_one(line: &str) {
     }
 }
 
-fn section(title: &str) {
-    tcolor!(palette::EMBER, "\n {title}\n");
+/// Prints the help, or only the lines that contain `filter`.
+struct Help {
+    filter: String,
+    title: &'static str,
+    shown: usize,
 }
 
-fn item(cmd: &str, what: &str) {
-    tcolor!(palette::OK, "   {cmd:<22}");
-    tprintln!("{what}");
+impl Help {
+    fn section(&mut self, title: &'static str) {
+        self.title = title;
+    }
+
+    fn item(&mut self, cmd: &str, what: &str) {
+        if !alloc::format!("{cmd} {what}").to_ascii_lowercase().contains(&self.filter) {
+            return;
+        }
+        if !self.title.is_empty() {
+            tcolor!(palette::EMBER, "\n{}\n", self.title);
+            self.title = ""; // the heading comes once, before its first line
+        }
+        tcolor!(palette::OK, "  {cmd:<22}");
+        tprintln!("{what}");
+        self.shown += 1;
+    }
 }
 
-fn help() {
-    section("Processes");
-    item("ps", "list processes (pid, state, priority, CPU)");
-    item("run <prog> [&]", "start a user-mode program (& = background)");
-    item("progs", "list built-in user programs and ELF files");
-    item("vmmap <pid>", "show a process's own page table");
-    item("lsusb", "list USB devices");
-    item("elf <file>", "show the segments of an ELF program");
-    item("kill <pid>", "terminate a process");
-    item("sched [rr|prio]", "show / switch the CPU scheduler live");
-    item("nice <pid> <1-10>", "change a process priority");
-    section("Security shields");
-    item("crash", "a program attacks kernel memory -> contained");
-    item("hack", "a program runs a privileged instruction -> contained");
-    item("bomb", "launch a fork bomb -> detected and stopped");
-    section("Memory & system");
-    item("mem", "physical frames, heap, paging");
-    item("uptime", "time since power-on, interrupts, context switches");
-    item("fetch", "system information");
-    item("xray", "toggle X-Ray mode (also F2)");
-    section("OS Lab (real kernel semaphores)");
-    item("pc  /  pc race", "producer-consumer with semaphores / without locks (race)");
-    item("deadlock", "two processes deadlock; the kernel detects and breaks it");
-    item("pagesim [n|belady]", "page replacement: FIFO vs LRU vs Optimal");
-    item("sem", "list kernel semaphores, owners and waiting processes");
-    section("OS Lab algorithms");
-    item("schedsim [algo|all]", "FCFS, SJF, SRTF, Round Robin, Priority: Gantt chart + averages");
-    item("banker [P1 1 0 2]", "Banker's algorithm: safe sequence, test a request");
-    item("disksim [cyl...]", "disk scheduling: FCFS, SSTF, SCAN, C-SCAN, LOOK");
-    item("memalloc", "first / best / worst fit memory allocation");
-    item("philo  /  rw", "dining philosophers / readers-writers with real semaphores");
-    section("Network (own RTL8139 driver + TCP/IP)");
-    item("ifconfig / lspci", "network card, address, traffic / PCI devices");
-    item("ping <host>", "ICMP echo, e.g. ping 10.0.2.2");
-    item("nslookup <host>", "DNS lookup");
-    item("wget <url> [file]", "download a page (save to FerrumFS)");
-    item("browse <url|words>", "open Ferrum Browser (F3)");
-    item("portscan <host>", "TCP connect scan of common ports");
-    section("Cyber security");
-    item("firewall [...]", "on/off, block <ip|host>, blockport <n>, allow, clear");
-    item("audit / seclog", "security score / audit log");
-    item("passwd <new>", "set the lock screen password (change: passwd <old> <new>)");
-    item("pwcheck <pw>", "password strength and time to crack");
-    item("sha256 <text>", "hash text;  hash <file> for a file");
-    item("encrypt <f> <pw>", "ChaCha20 file encryption (decrypt <f.enc> <pw>)");
-    section("AI");
-    item("ai <question>", "ask Ferrum AI, e.g. ai check my system (app: F4)");
-    section("Desktop");
-    item("open <app>", "browser ai security network files monitor notes calc paint games clock weather settings");
-    item("theme <n>", "wallpaper theme: dunes, lake, northern, lavender, silk, ...");
-    section("Files (FerrumFS, saved on the data disk)");
-    item("ls / cat <f> / rm <f>", "list, show, delete files");
-    item("write <f> <text>", "create or overwrite a file (append: add to it)");
-    item("save / disk", "save files to the disk now / show the disk");
-    item("cmd | grep <w>", "pipes: grep, head, tail, sort, uniq, wc; cmd > f saves output");
-    section("Other");
-    item("demo", "guided tour of every feature");
-    item("clear, echo, reboot", "");
-    item("shutdown", "power off");
-    item("panic --yes", "deliberately crash the kernel (shows the panic screen)");
+fn help(filter: &str) {
+    let mut h = Help { filter: filter.to_ascii_lowercase(), title: "", shown: 0 };
+    h.section("Processes");
+    h.item("ps", "list processes (pid, state, priority, CPU)");
+    h.item("run <prog> [&]", "start a user-mode program (& = background)");
+    h.item("progs", "list built-in user programs and ELF files");
+    h.item("vmmap <pid>", "show a process's own page table");
+    h.item("lsusb", "list USB devices");
+    h.item("elf <file>", "show the segments of an ELF program");
+    h.item("kill <pid>", "terminate a process");
+    h.item("sched [rr|prio]", "show / switch the CPU scheduler live");
+    h.item("nice <pid> <1-10>", "change a process priority");
+    h.section("Security shields");
+    h.item("crash", "a program attacks kernel memory -> contained");
+    h.item("hack", "a program runs a privileged instruction -> contained");
+    h.item("bomb", "launch a fork bomb -> detected and stopped");
+    h.section("Memory & system");
+    h.item("mem", "physical frames, heap, paging");
+    h.item("uptime", "time since power-on, interrupts, context switches");
+    h.item("fetch", "system information");
+    h.item("xray", "toggle X-Ray mode (also F2)");
+    h.section("OS Lab (real kernel semaphores)");
+    h.item("pc  /  pc race", "producer-consumer with semaphores / without locks (race)");
+    h.item("deadlock", "two processes deadlock; the kernel detects and breaks it");
+    h.item("pagesim [n|belady]", "page replacement: FIFO vs LRU vs Optimal");
+    h.item("sem", "list kernel semaphores, owners and waiting processes");
+    h.section("OS Lab algorithms");
+    h.item("schedsim [algo|all]", "FCFS, SJF, SRTF, Round Robin, Priority: Gantt chart + averages");
+    h.item("banker [P1 1 0 2]", "Banker's algorithm: safe sequence, test a request");
+    h.item("disksim [cyl...]", "disk scheduling: FCFS, SSTF, SCAN, C-SCAN, LOOK");
+    h.item("memalloc", "first / best / worst fit memory allocation");
+    h.item("philo  /  rw", "dining philosophers / readers-writers with real semaphores");
+    h.section("Network (own RTL8139 driver + TCP/IP)");
+    h.item("ifconfig / lspci", "network card, address, traffic / PCI devices");
+    h.item("ping <host>", "ICMP echo, e.g. ping 10.0.2.2");
+    h.item("nslookup <host>", "DNS lookup");
+    h.item("wget <url> [file]", "download a page (save to FerrumFS)");
+    h.item("browse <url|words>", "open Ferrum Browser (F3)");
+    h.item("portscan <host>", "TCP connect scan of common ports");
+    h.section("Cyber security");
+    h.item("firewall [...]", "on/off, block <ip|host>, blockport <n>, allow, clear");
+    h.item("audit / seclog", "security score / audit log");
+    h.item("passwd <new>", "set the lock screen password (change: passwd <old> <new>)");
+    h.item("pwcheck <pw>", "password strength and time to crack");
+    h.item("sha256 <text>", "hash text;  hash <file> for a file");
+    h.item("encrypt <f> <pw>", "ChaCha20 file encryption (decrypt <f.enc> <pw>)");
+    h.section("AI");
+    h.item("ai <question>", "ask Ferrum AI, e.g. ai check my system (app: F4)");
+    h.section("Desktop");
+    h.item("open <app>", "terminal files browser ai chat weather music notes calc paint clock games settings ...");
+    h.item("theme <name>", "change the background, or: theme light, theme dark");
+    h.item("view <name>", "change the desktop: ferrum, windows or mac");
+    h.section("Files (FerrumFS, saved on the data disk)");
+    h.item("ls / cat <f> / rm <f>", "list, show, delete files");
+    h.item("write <f> <text>", "create or overwrite a file (append: add to it)");
+    h.item("save / disk", "save files to the disk now / show the disk");
+    h.item("cmd | grep <w>", "pipes: grep, head, tail, sort, uniq, wc; cmd > f saves output");
+    h.section("Other");
+    h.item("demo", "guided tour of every feature");
+    h.item("clear, echo, reboot", "");
+    h.item("shutdown", "power off");
+    h.item("panic --yes", "deliberately crash the kernel (shows the panic screen)");
+    if h.shown == 0 {
+        tcolor!(palette::DIM, "Nothing in the help matches '{filter}'. Type help for everything.");
+    }
     tprintln!();
 }
 
@@ -381,17 +530,17 @@ fn fetch() {
     let procs = task::with(|s| s.tasks.len());
     let ghz = time::tsc_hz() / 10_000_000;
     let logo = [
-        "  .--------.  ",
-        "  | 26     |  ",
-        "  |   Fe   |  ",
-        "  | 55.845 |  ",
-        "  '--------'  ",
-        "              ",
-        "              ",
-        "              ",
+        "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}",
+        "\u{2502} 26         \u{2502}",
+        "\u{2502}            \u{2502}",
+        "\u{2502}     Fe     \u{2502}",
+        "\u{2502}    Iron    \u{2502}",
+        "\u{2502}            \u{2502}",
+        "\u{2502}   55.845   \u{2502}",
+        "\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}",
     ];
     let info: [(&str, String); 8] = [
-        ("", String::from("root@ferrum")),
+        ("", String::from("ferrum")),
         ("OS", alloc::format!("Ferrum OS v{} x86_64", crate::VERSION)),
         ("Kernel", String::from("ferrum (Rust, no_std, bare metal)")),
         ("Uptime", alloc::format!("{}m {}s", up / 60, up % 60)),
@@ -402,14 +551,19 @@ fn fetch() {
     ];
     tprintln!();
     for (l, (k, v)) in logo.iter().zip(info.iter()) {
-        tcolor!(palette::RUST, "{l}");
+        tcolor!(palette::EMBER, "  {l}   ");
         if k.is_empty() {
             tcolor!(palette::EMBER, "{v}\n");
         } else {
-            tcolor!(palette::EMBER, "{k:<10}");
+            tcolor!(palette::DIM, "{k:<11}");
             tprintln!("{v}");
         }
     }
+    tprint!("\n  ");
+    for c in [palette::EMBER, palette::WARN, palette::OK, palette::ERR, palette::TEXT, palette::DIM] {
+        tcolor!(c, "\u{2588}\u{2588}\u{2588}");
+    }
+    tprintln!();
     tprintln!();
 }
 
@@ -742,6 +896,21 @@ fn open_app(args: &[&str]) {
     }
 }
 
+/// Switches between the three desktops.
+fn view(args: &[&str]) {
+    use crate::prefs::{VIEW, VIEWS};
+    let known = |n: &&str| VIEWS.iter().position(|v| v.1.to_ascii_lowercase().split(' ').next() == Some(n.to_ascii_lowercase().as_str()));
+    match args.first().and_then(known) {
+        Some(i) => {
+            VIEW.store(i as u8, Ordering::Relaxed);
+            tcolor!(palette::OK, "view set to {}\n", VIEWS[i].1);
+        }
+        None => {
+            tprintln!("usage: view <ferrum|windows|mac>");
+        }
+    }
+}
+
 fn theme(args: &[&str]) {
     let themes = &crate::ui::THEMES;
     if let Some(m @ ("light" | "dark")) = args.first().copied() {
@@ -749,13 +918,17 @@ fn theme(args: &[&str]) {
         tcolor!(palette::OK, "{m} mode on\n");
         return;
     }
-    let known = |n: &&str| themes.iter().position(|t| t.name.to_ascii_lowercase().split(' ').any(|w| w == *n));
+    let known = |n: &&str| themes.iter().position(|t| t.name.to_ascii_lowercase().split(' ').any(|w| w == n.to_ascii_lowercase()));
     match args.first().and_then(known) {
         Some(i) => {
             crate::ui::set_theme(i);
             tcolor!(palette::OK, "theme set to {}\n", themes[i].name);
         }
-        None => tprintln!("usage: theme <light|dark|dunes|lake|northern|lavender|silk|ember|ocean|aurora>"),
+        None => {
+            tprintln!("usage: theme <light|dark|background>");
+            let names: Vec<&str> = themes.iter().map(|t| t.name).collect();
+            tcolor!(palette::DIM, "backgrounds: {}\n", names.join(", "));
+        }
     }
 }
 

@@ -101,16 +101,13 @@ impl Music {
 
         // cover
         let (ax, ay, aw) = (80isize, 36isize, 240usize);
-        c.shadow(ax, ay + 10, aw, aw, 18, 24, 150);
-        let mut art = Canvas::new(aw, aw, Color::hex(bottom));
-        art.vline_gradient(0, 0, aw, aw, Color::hex(top), Color::hex(bottom));
-        // rings like a record, then the note
-        for r in (40..200).step_by(26) {
-            ui::ring(&mut art, aw as isize / 2, aw as isize / 2, r, 2, 100, ui::WHITE, ui::WHITE);
-        }
-        art.blend_rect(0, 0, aw, aw, Color::hex(bottom), 120);
-        ui::icon(&mut art, aw as isize / 2 - 56, aw as isize / 2 - 56, 112, Icon::Music);
-        ui::blit_rounded(c, &art, ax, ay, 18);
+        // every tune is an element too: its number, a symbol and its length
+        c.shadow(ax, ay + 4, aw, aw, 4, 24, 150);
+        c.rrect(ax, ay, aw, aw, 4, Color::hex(bottom), 255);
+        font::draw(c, ax + 20, ay + 14, &alloc::format!("{}", shown + 1), 22, Weight::Regular, ui::WHITE);
+        font::draw(c, ax + 16, ay + 52, &symbol(&t.title()), 124, Weight::Semibold, ui::WHITE);
+        let secs = t.length_ms() / 1000;
+        font::draw(c, ax + 20, ay + 200, &alloc::format!("{}:{:02}", secs / 60, secs % 60), 16, Weight::Regular, ui::WHITE);
 
         // title
         let title = font::fit(&t.title(), 22, Weight::Semibold, 360);
@@ -192,9 +189,8 @@ impl Music {
                 c.rrect(LIST_X + 12, y, rw, ROW_H as usize - 6, 8, ui::WHITE, 10);
             }
             let (t0, t1) = COVERS[i % COVERS.len()];
-            let mut thumb = Canvas::new(34, 34, Color::hex(t1));
-            thumb.vline_gradient(0, 0, 34, 34, Color::hex(t0), Color::hex(t1));
-            ui::blit_rounded(c, &thumb, LIST_X + 22, y + 6, 6);
+            let mark = if on && playing { String::new() } else { symbol(&tr.title()) };
+            crate::elements::icon(c, LIST_X + 22, y + 6, 34, &mark, Color::hex(t1));
             if on && playing {
                 // three bars that dance with the music
                 for k in 0..3 {
@@ -228,4 +224,9 @@ fn triangle(c: &mut Canvas, x: isize, cy: isize, size: isize, right: bool, col: 
             c.fill_rect(x - len, cy + dy, len as usize, 1, col);
         }
     }
+}
+
+/// A tune's symbol: the first two letters of its name.
+fn symbol(title: &str) -> String {
+    title.chars().filter(|c| c.is_alphanumeric()).take(2).collect()
 }

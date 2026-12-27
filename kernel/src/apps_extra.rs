@@ -9,15 +9,15 @@ use crate::font::{self, Weight};
 use crate::gfx::{Color, FontSize};
 use crate::keyboard::Key;
 use crate::apps_net::Field;
-use crate::{allocator, face, fs, memory, mouse, security, task, time, ui};
+use crate::{ac97, allocator, ata, face, fs, memory, mouse, net, prefs, security, sound, task, term, time, ui};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const SMALL: FontSize = FontSize::Small;
-const MUTED: Color = Color::hex(0x9aa1b2);
-const CARD: Color = Color::hex(0x1e2230);
-const BG: Color = Color::hex(0x12141b);
+const MUTED: Color = Color::hex(0xa0a5ad);
+const CARD: Color = Color::hex(0x24262b);
+const BG: Color = Color::hex(0x1b1d21);
 const DARK_INK: Color = Color::hex(0x14100c);
 
 // ---- Calculator -------------------------------------------------------------------------
@@ -163,7 +163,7 @@ impl Calculator {
     pub fn render(&mut self, c: &mut Canvas) {
         c.fill(BG);
         // display
-        c.rrect(14, 14, c.w - 28, 112, 14, CARD, 255);
+        c.rrect(14, 14, c.w - 28, 112, 4, CARD, 255);
         let hist = match (self.acc, self.op) {
             (Some(a), Some(op)) => alloc::format!("{} {}", fmt_num(a), op),
             _ => self.history.clone(),
@@ -180,8 +180,8 @@ impl Calculator {
                 let (kx, ky, kw, kh) = Self::key_rect(r, col);
                 let (bg, fg) = match *k {
                     "/" | "x" | "-" | "+" | "=" => (ui::accent(), DARK_INK),
-                    "C" | "+/-" | "%" | "<" => (Color::hex(0x3a3f4f), ui::WHITE),
-                    _ => (Color::hex(0x252a36), ui::WHITE),
+                    "C" | "+/-" | "%" | "<" => (Color::hex(0x43474e), ui::WHITE),
+                    _ => (Color::hex(0x32353b), ui::WHITE),
                 };
                 let label = if *k == "<" { "DEL" } else { k };
                 ui::button(c, kx, ky, kw, kh, label, bg, fg);
@@ -321,9 +321,9 @@ impl Files {
         c.fill(BG);
 
         // sidebar: where the files are and how much room they take
-        c.fill_rect(0, 0, SIDE_W, h, Color::hex(0x171a23));
+        c.fill_rect(0, 0, SIDE_W, h, Color::hex(0x202226));
         font::draw(c, 20, 20, "Places", 13, Weight::Regular, MUTED);
-        c.rrect(10, 42, SIDE_W - 20, 38, 8, ui::accent(), 40);
+        c.rrect(10, 42, SIDE_W - 20, 38, 4, ui::WHITE, 24);
         ui::icon(c, 20, 47, 28, ui::Icon::Files);
         font::draw(c, 58, 51, "FerrumFS", 15, Weight::Semibold, ui::WHITE);
         font::draw(c, 20, 230, if fs::on_disk() { "Saved on disk" } else { "In memory only" }, 13, Weight::Semibold, if fs::on_disk() { Color::hex(0x7ee2a0) } else { Color::hex(0xffc069) });
@@ -338,7 +338,7 @@ impl Files {
 
         // toolbar
         ui::button(c, LIST_X, 14, 120, 34, "New file", ui::accent(), DARK_INK);
-        ui::button(c, LIST_X + 132, 14, 96, 34, "Delete", Color::hex(0x3a2228), Color::hex(0xff9b9b));
+        ui::button(c, LIST_X + 132, 14, 96, 34, "Delete", Color::hex(0x41282a), Color::hex(0xff9b9b));
 
         // file list
         for (i, (name, size)) in files.iter().enumerate() {
@@ -348,24 +348,18 @@ impl Files {
             }
             let sel = i == self.selected;
             if sel {
-                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 8, ui::accent(), 45);
+                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 4, ui::WHITE, 30);
             } else if ui::hovered(LIST_X, y, LIST_W, FILE_ROW_H - 4) {
-                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 8, ui::WHITE, 14);
+                c.rrect(LIST_X, y, LIST_W, FILE_ROW_H - 4, 4, ui::WHITE, 12);
             }
-            if crate::image::is_picture(name) {
-                // a little landscape
-                c.rrect(LIST_X + 10, y + 8, 22, 20, 4, Color::hex(0x5aa0e8), 255);
-                c.disc(LIST_X + 26, y + 14, 3, Color::hex(0xffe08a), 255);
-                for k in 0..8isize {
-                    c.fill_rect(LIST_X + 12 + k, y + 24 - k / 2, 1, (k / 2 + 2) as usize, Color::hex(0x3d8a5a));
-                    c.fill_rect(LIST_X + 30 - k, y + 24 - k / 3, 1, (k / 3 + 2) as usize, Color::hex(0x2f7048));
-                }
+            let (symbol, tint) = if crate::image::is_picture(name) {
+                (ui::Glyph::Image, Color::hex(0x7fb2dc))
+            } else if name.ends_with(".elf") || name.ends_with(".rs") {
+                (ui::Glyph::Code, Color::hex(0xe0b75c))
             } else {
-                c.rrect(LIST_X + 12, y + 6, 18, 24, 3, Color::hex(0xdfe7f5), 255);
-                for k in 0..3isize {
-                    c.fill_rect(LIST_X + 15, y + 13 + k * 4, 12, 1, Color::hex(0x8a94a8));
-                }
-            }
+                (ui::Glyph::Document, Color::hex(0xc9cdd3))
+            };
+            ui::glyph(c, LIST_X + 12, y + 8, symbol, tint);
             let nm = font::fit(name, 14, Weight::Regular, LIST_W - 130);
             font::draw(c, LIST_X + 44, y + 9, &nm, 14, if sel { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
             let sz = size_text(*size);
@@ -377,7 +371,7 @@ impl Files {
         let px = LIST_X + LIST_W as isize + 14;
         let pw = w.saturating_sub(px as usize + 14);
         let ph = h.saturating_sub(LIST_TOP as usize + 44);
-        c.rrect(px, LIST_TOP - 50, pw, ph + 50, 10, CARD, 255);
+        c.rrect(px, LIST_TOP - 50, pw, ph + 50, 4, CARD, 255);
         if let Some((name, size)) = files.get(self.selected) {
             font::draw(c, px + 16, LIST_TOP - 36, &font::fit(name, 16, Weight::Semibold, pw - 120), 16, Weight::Semibold, ui::WHITE);
             let sz = size_text(*size);
@@ -388,7 +382,7 @@ impl Files {
                 let fresh = matches!(&self.preview, Some((n, pw0, ph0, _)) if n == name && *pw0 == bw && *ph0 == bh);
                 if !fresh {
                     let pic = fs::read(name).ok().and_then(|d| crate::image::decode(name, &d));
-                    self.preview = pic.map(|p| (name.clone(), bw, bh, crate::image::fit(&p, bw, bh, 0x1e2230)));
+                    self.preview = pic.map(|p| (name.clone(), bw, bh, crate::image::fit(&p, bw, bh, 0x24262b)));
                 }
                 match &self.preview {
                     Some((_, _, _, pic)) => c.draw_canvas(pic, bx, by),
@@ -406,7 +400,7 @@ impl Files {
                         if y > by + bh as isize - 20 {
                             break 'outer;
                         }
-                        font::draw(c, bx + 4, y, &line, 14, Weight::Regular, Color::hex(0xd8dbe3));
+                        font::draw(c, bx + 4, y, &line, 14, Weight::Regular, Color::hex(0xdcdfe3));
                         row += 1;
                     }
                 }
@@ -416,7 +410,7 @@ impl Files {
         }
 
         // status bar
-        c.fill_rect(0, h as isize - 30, w, 30, Color::hex(0x0e1016));
+        c.fill_rect(0, h as isize - 30, w, 30, Color::hex(0x17191c));
         font::draw(c, SIDE_W as isize + 16, h as isize - 24, &self.status, 13, Weight::Regular, MUTED);
     }
 }
@@ -498,12 +492,12 @@ impl Paint {
         }
         for (i, &b) in BRUSHES.iter().enumerate() {
             let bx = 370 + i as isize * 40;
-            let bg = if i == self.brush { Color::hex(0x4a5063) } else { Color::hex(0x252a36) };
+            let bg = if i == self.brush { Color::hex(0x50555d) } else { Color::hex(0x32353b) };
             c.rrect(bx, 12, 34, 28, 7, bg, 255);
             c.disc(bx + 17, 26, b as isize / 2, ui::WHITE, 255);
         }
         let cx = self.clear_x();
-        ui::button(c, cx, 12, 80, 28, "Clear", Color::hex(0x3a2228), Color::hex(0xff9b9b));
+        ui::button(c, cx, 12, 80, 28, "Clear", Color::hex(0x41282a), Color::hex(0xff9b9b));
         c.draw_canvas(&self.art, 12, PAINT_TOP);
     }
 }
@@ -514,17 +508,82 @@ pub struct Settings {
     /// thumbnails of the backgrounds, painted on first use
     previews: Vec<Canvas>,
     note: String,
-    /// 0 = General, 1 = Sign-in
-    page: usize,
+    page: Page,
+    /// the slider being dragged
+    sliding: Option<Act>,
     /// current, new and repeated password
     fields: [Field; 3],
 }
 
-const PAGES: [&str; 2] = ["General", "Sign-in"];
-/// height of the row with the page names
-const PAGE_BAR: isize = 48;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    View,
+    Background,
+    Appearance,
+    Display,
+    Sound,
+    Terminal,
+    SignIn,
+    Network,
+    System,
+}
+
+const PAGES: [(Page, &str, ui::Glyph); 9] = [
+    (Page::View, "View", ui::Glyph::Desktop),
+    (Page::Background, "Background", ui::Glyph::Image),
+    (Page::Appearance, "Appearance", ui::Glyph::Theme),
+    (Page::Display, "Display", ui::Glyph::Bright),
+    (Page::Sound, "Sound", ui::Glyph::Speaker),
+    (Page::Terminal, "Terminal", ui::Glyph::Console),
+    (Page::SignIn, "Sign-in", ui::Glyph::Lock),
+    (Page::Network, "Network", ui::Glyph::Wifi),
+    (Page::System, "System", ui::Glyph::Info),
+];
+
+/// What a control does. `controls` lists the ones on the open page with their
+/// places; drawing and clicking both read that list.
+#[derive(Clone, Copy)]
+enum Act {
+    View(u8),
+    Background(usize),
+    Slideshow(u32),
+    /// a switch; `true` = it shows the opposite of the stored flag
+    Flag(&'static AtomicBool, bool),
+    Accent(u8),
+    Brightness,
+    Volume,
+    Scheme(usize),
+    TextSize(u8),
+    Cursor(u8),
+    AutoLock(u32),
+    Firewall,
+    Scheduler(task::Policy),
+    Sign(&'static str),
+}
+
+struct Control {
+    x: isize,
+    y: isize,
+    w: usize,
+    h: usize,
+    act: Act,
+}
+
+/// width of the list of pages
+const NAV_W: usize = 200;
+/// left edge and width of a page's content
+const X0: isize = 232;
+const PAGE_W: usize = 740;
+/// height of the row with the page's name
+const PAGE_BAR: isize = 56;
 /// left edge of the face column on the Sign-in page
-const FACE_X: isize = 430;
+const FACE_X: isize = 634;
+/// rows with a name, a line of explanation and a control
+const ROW_H: isize = 64;
+
+fn row_y(i: isize) -> isize {
+    76 + i * ROW_H
+}
 
 const POLICIES: [(task::Policy, &str); 2] =
     [(task::Policy::RoundRobin, "Round Robin"), (task::Policy::Priority, "Priority")];
@@ -532,15 +591,135 @@ const POLICIES: [(task::Policy, &str); 2] =
 impl Settings {
     pub fn new() -> Self {
         let field = || Field { text: String::new(), focused: false };
-        Settings { previews: Vec::new(), note: String::new(), page: 0, fields: [field(), field(), field()] }
+        Settings { previews: Vec::new(), note: String::new(), page: Page::View, sliding: None, fields: [field(), field(), field()] }
     }
 
     pub fn is_busy(&self) -> bool {
-        self.page == 1 && face::mode() == face::Mode::Enroll
+        (self.page == Page::SignIn && face::mode() == face::Mode::Enroll)
+            || (self.page == Page::Background && self.previews.len() < ui::THEMES.len())
     }
 
     fn page_rect(i: usize) -> (isize, isize, usize, usize) {
-        (20 + i as isize * 112, 9, 104, 32)
+        (10, 16 + i as isize * 42, NAV_W - 20, 38)
+    }
+
+    /// Every control on the open page.
+    fn controls(&self) -> Vec<Control> {
+        let mut v: Vec<Control> = Vec::new();
+        let right = X0 + PAGE_W as isize;
+        // a row of equal buttons that ends at the right edge
+        let choices = |v: &mut Vec<Control>, y: isize, w: usize, acts: &[Act]| {
+            let left = right - (acts.len() * (w + 8)) as isize + 8;
+            for (i, act) in acts.iter().enumerate() {
+                v.push(Control { x: left + (i * (w + 8)) as isize, y, w, h: 34, act: *act });
+            }
+        };
+        let switch = |row: isize, act: Act| Control { x: right - 44, y: row_y(row) + 8, w: 44, h: 24, act };
+        let slider = |row: isize, act: Act| Control { x: right - 340, y: row_y(row) + 4, w: 280, h: 32, act };
+        match self.page {
+            Page::View => {
+                for i in 0..prefs::VIEWS.len() {
+                    v.push(Control { x: X0 + i as isize * 252, y: 104, w: 236, h: 234, act: Act::View(i as u8) });
+                }
+            }
+            Page::Background => {
+                for i in 0..ui::THEMES.len() {
+                    v.push(Control { x: X0 + (i % 4) as isize * 188, y: 62 + (i / 4) as isize * 130, w: 176, h: 99, act: Act::Background(i) });
+                }
+                choices(&mut v, 624, 82, &[Act::Slideshow(0), Act::Slideshow(1), Act::Slideshow(10), Act::Slideshow(60)]);
+            }
+            Page::Appearance => {
+                v.push(switch(0, Act::Flag(&ui::LIGHT, false)));
+                for i in 0..=ui::ACCENTS.len() {
+                    let x = right - 30 - (ui::ACCENTS.len() - i) as isize * 40;
+                    v.push(Control { x, y: row_y(1) + 5, w: 30, h: 30, act: Act::Accent(i as u8) });
+                }
+                v.push(switch(2, Act::Flag(&prefs::GLASS, false)));
+                v.push(switch(3, Act::Flag(&prefs::FORGE, false)));
+                v.push(switch(4, Act::Flag(&prefs::HOME_WEATHER, false)));
+                v.push(switch(5, Act::Flag(&prefs::CLOCK_24, false)));
+            }
+            Page::Display => {
+                v.push(slider(0, Act::Brightness));
+                v.push(switch(1, Act::Flag(&desktop::NIGHT_LIGHT, false)));
+            }
+            Page::Sound => {
+                v.push(switch(0, Act::Flag(&sound::MUTED, true)));
+                v.push(slider(1, Act::Volume));
+                v.push(switch(2, Act::Flag(&desktop::DO_NOT_DISTURB, false)));
+            }
+            Page::Terminal => {
+                for i in 0..term::SCHEMES.len() {
+                    v.push(Control { x: X0 + (i % 4) as isize * 188, y: 66 + (i / 4) as isize * 108, w: 176, h: 76, act: Act::Scheme(i) });
+                }
+                choices(&mut v, 294, 56, &term::SIZES.map(Act::TextSize));
+                choices(&mut v, 344, 98, &[Act::Cursor(0), Act::Cursor(1), Act::Cursor(2)]);
+                v.push(Control { x: right - 44, y: 399, w: 44, h: 24, act: Act::Flag(&term::BLINK, false) });
+            }
+            Page::SignIn => {
+                for (x, y, w, label) in self.sign_buttons() {
+                    v.push(Control { x, y, w, h: 36, act: Act::Sign(label) });
+                }
+                for (i, m) in [0, 1, 5, 15].into_iter().enumerate() {
+                    v.push(Control { x: X0 + i as isize * 85, y: PAGE_BAR + 462, w: 77, h: 34, act: Act::AutoLock(m) });
+                }
+            }
+            Page::Network => v.push(switch(0, Act::Firewall)),
+            Page::System => choices(&mut v, row_y(0) + 3, 130, &POLICIES.map(|(p, _)| Act::Scheduler(p))),
+        }
+        v
+    }
+
+    /// True if this choice is the current one.
+    fn chosen(act: Act) -> bool {
+        match act {
+            Act::View(i) => prefs::VIEW.load(Ordering::Relaxed) == i,
+            Act::Background(i) => i == ui::theme_index(),
+            Act::Slideshow(m) => prefs::SLIDESHOW.load(Ordering::Relaxed) == m,
+            Act::Flag(f, opposite) => f.load(Ordering::Relaxed) != opposite,
+            Act::Accent(i) => ui::ACCENT.load(Ordering::Relaxed) == i,
+            Act::Scheme(i) => term::SCHEME.load(Ordering::Relaxed) == i,
+            Act::TextSize(s) => term::SIZE.load(Ordering::Relaxed) == s,
+            Act::Cursor(k) => term::CURSOR.load(Ordering::Relaxed) == k,
+            Act::AutoLock(m) => prefs::AUTO_LOCK.load(Ordering::Relaxed) == m,
+            Act::Firewall => security::FIREWALL.lock().enabled,
+            Act::Scheduler(p) => task::with(|s| s.policy) == p,
+            Act::Brightness | Act::Volume | Act::Sign(_) => false,
+        }
+    }
+
+    fn choose(&mut self, act: Act) {
+        match act {
+            Act::View(i) => prefs::VIEW.store(i, Ordering::Relaxed),
+            Act::Background(i) => ui::set_theme(i),
+            Act::Slideshow(m) => prefs::SLIDESHOW.store(m, Ordering::Relaxed),
+            Act::Flag(f, _) => {
+                f.fetch_xor(true, Ordering::Relaxed);
+            }
+            Act::Accent(i) => ui::ACCENT.store(i, Ordering::Relaxed),
+            Act::Scheme(i) => term::SCHEME.store(i, Ordering::Relaxed),
+            Act::TextSize(s) => term::SIZE.store(s, Ordering::Relaxed),
+            Act::Cursor(k) => term::CURSOR.store(k, Ordering::Relaxed),
+            Act::AutoLock(m) => prefs::AUTO_LOCK.store(m, Ordering::Relaxed),
+            Act::Firewall => {
+                let mut f = security::FIREWALL.lock();
+                f.enabled = !f.enabled;
+            }
+            Act::Scheduler(p) => task::with(|s| s.policy = p),
+            Act::Sign(what) => self.sign_action(what),
+            Act::Brightness | Act::Volume => {}
+        }
+    }
+
+    /// Moves the slider that was pressed to the mouse.
+    pub fn on_drag(&mut self, x: isize, _y: isize) {
+        let Some(act) = self.sliding else { return };
+        let Some(k) = self.controls().into_iter().find(|k| matches!((k.act, act), (Act::Brightness, Act::Brightness) | (Act::Volume, Act::Volume))) else { return };
+        let pct = ((x - k.x).clamp(0, k.w as isize) * 100 / k.w as isize) as u32;
+        match act {
+            Act::Brightness => desktop::BRIGHTNESS.store(pct.max(30) as u8, Ordering::Relaxed),
+            _ => ac97::PLAYER.lock().volume = pct,
+        }
     }
 
     fn field_y(i: usize) -> isize {
@@ -550,9 +729,9 @@ impl Settings {
     /// The buttons that make sense right now on the Sign-in page.
     fn sign_buttons(&self) -> Vec<(isize, isize, usize, &'static str)> {
         let (pw, y, fy) = (security::has_password(), PAGE_BAR + 316, PAGE_BAR + 372);
-        let mut v = alloc::vec![(28, y, 160, if pw { "Change password" } else { "Set password" })];
+        let mut v = alloc::vec![(X0, y, 160, if pw { "Change password" } else { "Set password" })];
         if pw {
-            v.push((200, y, 160, "Remove password"));
+            v.push((X0 + 172, y, 160, "Remove password"));
             if face::mode() == face::Mode::Enroll {
                 v.push((FACE_X, fy, 160, "Cancel"));
             } else {
@@ -624,7 +803,7 @@ impl Settings {
     }
 
     pub fn on_key(&mut self, key: Key) {
-        if self.page != 1 {
+        if self.page != Page::SignIn {
             return;
         }
         let first = if security::has_password() { 0 } else { 1 };
@@ -644,17 +823,17 @@ impl Settings {
     fn render_sign_in(&mut self, c: &mut Canvas) {
         let pw = security::has_password();
         let top = PAGE_BAR;
-        font::draw(c, 28, top + 18, "Password", 19, Weight::Semibold, ui::WHITE);
+        font::draw(c, X0, top + 18, "Password", 19, Weight::Semibold, ui::WHITE);
         let state = if pw { "The lock screen asks for your password." } else { "No password: anyone can open this Ferrum." };
-        font::draw(c, 28, top + 48, state, 13, Weight::Regular, MUTED);
+        font::draw(c, X0, top + 48, state, 13, Weight::Regular, MUTED);
         for (i, label) in ["Current password", "New password", "New password again"].iter().enumerate() {
             if i == 0 && !pw {
                 continue;
             }
             let y = Self::field_y(i);
-            font::draw(c, 28, y - 22, label, 13, Weight::Regular, Color::hex(0xd8dbe3));
+            font::draw(c, X0, y - 22, label, 13, Weight::Regular, Color::hex(0xdcdfe3));
             let dots = Field { text: "*".repeat(self.fields[i].text.chars().count()), focused: self.fields[i].focused };
-            dots.draw(c, 28, y, 332, 36, "", None);
+            dots.draw(c, X0, y, 332, 36, "", None);
         }
 
         c.fill_rect(FACE_X - 36, top + 20, 1, 440, ui::LINE);
@@ -664,13 +843,13 @@ impl Settings {
         font::draw(c, FACE_X, top + 48, state, 13, Weight::Regular, MUTED);
         let (cx, cy) = (FACE_X + 166, top + 186);
         if !(enrolling && face::draw(c, cx, cy, 96)) {
-            c.disc(cx, cy, 96, Color::hex(0x252a36), 255);
+            c.disc(cx, cy, 96, Color::hex(0x32353b), 255);
             // a simple head and shoulders
-            c.disc(cx, cy - 18, 30, Color::hex(0x4a5063), 255);
-            c.rrect(cx - 46, cy + 22, 92, 44, 22, Color::hex(0x4a5063), 255);
+            c.disc(cx, cy - 18, 30, Color::hex(0x50555d), 255);
+            c.rrect(cx - 46, cy + 22, 92, 44, 22, Color::hex(0x50555d), 255);
         }
         let pct = if enrolling { face::progress() } else if face::has_face() { 100 } else { 0 };
-        ui::ring(c, cx, cy, 104, 5, pct, ui::accent(), Color::hex(0x2f3542));
+        ui::ring(c, cx, cy, 104, 5, pct, ui::accent(), Color::hex(0x3d4148));
         for (i, l) in font::wrap(&face::message(), 13, Weight::Regular, 340).iter().take(2).enumerate() {
             font::draw(c, FACE_X, top + 318 + i as isize * 19, l, 13, Weight::Regular, ui::WHITE);
         }
@@ -679,135 +858,258 @@ impl Settings {
         for (i, l) in font::wrap(about, 13, Weight::Regular, 340).iter().enumerate() {
             font::draw(c, FACE_X, top + 420 + i as isize * 19, l, 13, Weight::Regular, MUTED);
         }
-        for (x, y, w, label) in self.sign_buttons() {
-            let (bg, fg) = if label.starts_with("Remove") || label == "Cancel" {
-                (Color::hex(0x252a36), ui::WHITE)
-            } else {
-                (ui::accent(), DARK_INK)
-            };
-            ui::button(c, x, y, w, 36, label, bg, fg);
+        font::draw(c, X0, top + 408, "Lock by itself", 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, X0, top + 432, "After this long without a key or the mouse", 13, Weight::Regular, MUTED);
+    }
+
+    fn go_to(&mut self, page: Page) {
+        if self.page == Page::SignIn && page != Page::SignIn && face::mode() == face::Mode::Enroll {
+            face::stop("");
         }
-    }
-
-    fn swatch_rect(i: usize) -> (isize, isize, usize, usize) {
-        (28 + (i % 4) as isize * 190, PAGE_BAR + 64 + (i / 4) as isize * 138, 174, 124)
-    }
-
-    fn sched_rect(i: usize) -> (isize, isize, usize, usize) {
-        (28 + i as isize * 190, PAGE_BAR + 384, 174, 40)
+        self.page = page;
+        self.note.clear();
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
-        for i in 0..PAGES.len() {
+        self.sliding = None;
+        for (i, (page, _, _)) in PAGES.iter().enumerate() {
             let (bx, by, bw, bh) = Self::page_rect(i);
             if ui::inside(x, y, bx, by, bw, bh) {
-                self.page = i;
-                self.note.clear();
-                if i == 0 && face::mode() == face::Mode::Enroll {
-                    face::stop("");
-                }
+                self.go_to(*page);
                 return;
             }
         }
-        if self.page == 1 {
+        if self.page == Page::SignIn {
             for i in 0..3 {
-                self.fields[i].focused = (i > 0 || security::has_password()) && ui::inside(x, y, 28, Self::field_y(i), 332, 36);
-            }
-            let hit = self.sign_buttons().into_iter().find(|b| ui::inside(x, y, b.0, b.1, b.2, 36));
-            if let Some((_, _, _, what)) = hit {
-                self.sign_action(what);
-            }
-            return;
-        }
-        for i in 0..ui::THEMES.len() {
-            let (sx, sy, sw, sh) = Self::swatch_rect(i);
-            if ui::inside(x, y, sx, sy, sw, sh) {
-                ui::set_theme(i);
-                self.note = alloc::format!("Background changed to {}", ui::THEMES[i].name);
-                return;
+                self.fields[i].focused = (i > 0 || security::has_password()) && ui::inside(x, y, X0, Self::field_y(i), 332, 36);
             }
         }
-        for (i, (p, _)) in POLICIES.iter().enumerate() {
-            let (bx, by, bw, bh) = Self::sched_rect(i);
-            if ui::inside(x, y, bx, by, bw, bh) {
-                task::with(|s| s.policy = *p);
-                self.note = alloc::format!("Scheduler switched to {} - live, nothing restarted", p.name());
-                return;
-            }
+        // a little room around small controls and slider ends
+        let Some(k) = self.controls().into_iter().find(|k| ui::inside(x, y, k.x - 6, k.y - 2, k.w + 12, k.h + 4)) else { return };
+        if matches!(k.act, Act::Brightness | Act::Volume) {
+            self.sliding = Some(k.act);
+            self.on_drag(x, y);
+        } else {
+            self.choose(k.act);
         }
+    }
+
+    /// The name and explanation at the left of a row.
+    fn row(c: &mut Canvas, y: isize, name: &str, about: &str) {
+        font::draw(c, X0, y, name, 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, X0, y + 23, about, 13, Weight::Regular, MUTED);
+    }
+
+    fn fact(c: &mut Canvas, y: isize, name: &str, value: &str) {
+        font::draw(c, X0, y, name, 14, Weight::Regular, MUTED);
+        font::draw(c, X0 + 190, y, value, 14, Weight::Regular, ui::WHITE);
     }
 
     pub fn render(&mut self, c: &mut Canvas) {
         c.fill(BG);
-        for (i, name) in PAGES.iter().enumerate() {
+        c.fill_rect(0, 0, NAV_W, c.h, Color::hex(0x202226));
+        for (i, (page, name, symbol)) in PAGES.iter().enumerate() {
             let (x, y, w, h) = Self::page_rect(i);
-            let on = i == self.page;
+            let on = *page == self.page;
             if on || ui::hovered(x, y, w, h) {
-                c.rrect(x, y, w, h, 8, Color::hex(0x2a303d), 255);
+                c.rrect(x, y, w, h, 4, Color::hex(if on { 0x32353b } else { 0x292c30 }), 255);
             }
-            font::centered(c, x, w, y + 7, name, 14, if on { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
-        }
-        c.fill_rect(0, PAGE_BAR - 1, c.w, 1, ui::LINE);
-        if self.page == 1 {
-            self.render_sign_in(c);
-            self.draw_note(c);
-            return;
-        }
-        font::draw(c, 28, PAGE_BAR + 22, "Background", 19, Weight::Semibold, ui::WHITE);
-        if self.previews.is_empty() {
-            self.previews = ui::THEMES
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    let (_, _, w, h) = Self::swatch_rect(i);
-                    let mut p = Canvas::new(w, h - 26, t.top);
-                    ui::wallpaper(&mut p, t);
-                    p
-                })
-                .collect();
-        }
-        for (i, t) in ui::THEMES.iter().enumerate() {
-            let (x, y, w, h) = Self::swatch_rect(i);
-            let hot = ui::hovered(x, y, w, h);
-            ui::blit_rounded(c, &self.previews[i], x, y, 8);
-            if i == ui::theme_index() {
-                c.rrect_outline(x - 3, y - 3, w + 6, h - 20, 11, ui::accent(), 255);
-                c.rrect_outline(x - 2, y - 2, w + 4, h - 22, 10, ui::accent(), 255);
-            } else {
-                c.rrect_outline(x, y, w, h - 26, 8, ui::WHITE, if hot { 160 } else { 40 });
+            ui::glyph(c, x + 12, y + 9, *symbol, if on { ui::accent() } else { MUTED });
+            font::draw(c, x + 44, y + 9, name, 14, if on { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
+            if on {
+                font::draw(c, X0, 18, name, 24, Weight::Semibold, ui::WHITE);
             }
-            let weight = if i == ui::theme_index() { Weight::Semibold } else { Weight::Regular };
-            font::centered(c, x, w, y + h as isize - 20, t.name, 13, weight, ui::WHITE);
         }
-
-        font::draw(c, 28, PAGE_BAR + 346, "CPU scheduler", 19, Weight::Semibold, ui::WHITE);
-        let cur = task::with(|s| s.policy);
-        for (i, (p, label)) in POLICIES.iter().enumerate() {
-            let (x, y, w, h) = Self::sched_rect(i);
-            let (bg, fg) = if cur == *p { (ui::accent(), DARK_INK) } else { (Color::hex(0x252a36), ui::WHITE) };
-            ui::button(c, x, y, w, h, label, bg, fg);
+        match self.page {
+            Page::View => {
+                font::draw(c, X0, 62, "Choose how Ferrum looks and works. It changes at once; your windows stay open.", 14, Weight::Regular, MUTED);
+                font::draw(c, X0, 372, "The right-click menu on the desktop and the command view switch it too.", 14, Weight::Regular, MUTED);
+            }
+            Page::Background => self.render_background(c),
+            Page::Appearance => {
+                Self::row(c, row_y(0), "Light mode", "Windows and panels in light colours");
+                let a = ui::ACCENT.load(Ordering::Relaxed) as usize;
+                let name = if a == 0 { "Automatic, from the background" } else { ui::ACCENTS[(a - 1) % ui::ACCENTS.len()].0 };
+                Self::row(c, row_y(1), "Accent colour", name);
+                Self::row(c, row_y(2), "See-through panels", "Menus and bars show the blurred background");
+                Self::row(c, row_y(3), "Glowing table", "Elements start hot and cool down (Ferrum view)");
+                Self::row(c, row_y(4), "Weather on the desktop", "Under the clock, or on a card of its own");
+                Self::row(c, row_y(5), "24-hour clock", "Off shows am and pm");
+            }
+            Page::Display => {
+                Self::row(c, row_y(0), "Brightness", "How bright the whole screen is");
+                Self::row(c, row_y(1), "Night light", "Warmer colours for the evening");
+            }
+            Page::Sound => {
+                Self::row(c, row_y(0), "Sound", "Music, alerts and the welcome and shutdown music");
+                Self::row(c, row_y(1), "Music volume", "Also in the Music app");
+                Self::row(c, row_y(2), "Do not disturb", "Hides notifications; security alerts still show");
+            }
+            Page::Terminal => self.render_terminal(c),
+            Page::SignIn => self.render_sign_in(c),
+            Page::Network => {
+                let on = net::UP.load(Ordering::Relaxed);
+                Self::row(c, row_y(0), "Firewall", "Checks every packet against the rules in Security Center");
+                let ip = net::MY_IP;
+                let mac = net::mac().map_or(String::from("None"), |m| {
+                    alloc::format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])
+                });
+                let traffic = |p: u64, b: u64| alloc::format!("{p} packets, {}", size_text(b as usize));
+                let facts = [
+                    ("Status", String::from(if on { "Connected" } else { "Not connected" })),
+                    ("Network card", String::from(net::nic_name())),
+                    ("IP address", if on { alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]) } else { String::from("None") }),
+                    ("Gateway", String::from(if on { "10.0.2.2" } else { "None" })),
+                    ("Hardware address", mac),
+                    ("Received", traffic(net::RX_PACKETS.load(Ordering::Relaxed), net::RX_BYTES.load(Ordering::Relaxed))),
+                    ("Sent", traffic(net::TX_PACKETS.load(Ordering::Relaxed), net::TX_BYTES.load(Ordering::Relaxed))),
+                ];
+                for (i, (k, v)) in facts.iter().enumerate() {
+                    Self::fact(c, row_y(1) + 12 + i as isize * 32, k, v);
+                }
+            }
+            Page::System => {
+                Self::row(c, row_y(0), "CPU scheduler", "Switches at once, nothing restarts");
+                let st = memory::stats();
+                let (hu, ht) = allocator::usage();
+                let disk = ata::sectors();
+                let facts = [
+                    ("Version", alloc::format!("Ferrum OS {}, x86_64", crate::VERSION)),
+                    ("Processor", alloc::format!("{} MHz, one core", time::tsc_hz() / 1_000_000)),
+                    ("Memory", alloc::format!("{} of {} MB in use", st.used_frames * 4 / 1024, st.usable_frames * 4 / 1024)),
+                    ("Kernel heap", alloc::format!("{} of {} MB in use", hu >> 20, ht >> 20)),
+                    ("Processes", alloc::format!("{}", task::with(|s| s.tasks.len()))),
+                    ("Running for", desktop::uptime_text()),
+                    ("Data disk", if disk == 0 { String::from("None: files last until power-off") } else { alloc::format!("{} MB, {} used by files", disk / 2048, size_text(fs::total_bytes())) }),
+                ];
+                for (i, (k, v)) in facts.iter().enumerate() {
+                    Self::fact(c, row_y(1) + 12 + i as isize * 32, k, v);
+                }
+            }
         }
-
-        font::draw(c, 28, PAGE_BAR + 448, "System", 19, Weight::Semibold, ui::WHITE);
-        let st = memory::stats();
-        let (hu, ht) = allocator::usage();
-        let lines = [
-            alloc::format!("Ferrum OS {}   x86_64, single core", crate::VERSION),
-            alloc::format!("RAM    {} / {} MiB in use", st.used_frames * 4 / 1024, st.usable_frames * 4 / 1024),
-            alloc::format!("Heap   {} KiB / {} MiB", hu / 1024, ht >> 20),
-            alloc::format!("CPU    {} MHz (measured with the TSC)", time::tsc_hz() / 1_000_000),
-        ];
-        for (i, l) in lines.iter().enumerate() {
-            c.text(28, PAGE_BAR + 482 + i as isize * 21, l, SMALL, false, Color::hex(0xd8dbe3));
+        for k in self.controls() {
+            self.draw_control(c, &k);
         }
-        self.draw_note(c);
+        if self.page == Page::SignIn && !self.note.is_empty() {
+            c.rrect(X0, c.h as isize - 48, PAGE_W, 32, 4, Color::hex(0x32353b), 255);
+            font::draw(c, X0 + 14, c.h as isize - 41, &self.note, 14, Weight::Regular, ui::WHITE);
+        }
     }
 
-    fn draw_note(&self, c: &mut Canvas) {
-        if !self.note.is_empty() {
-            c.rrect(24, c.h as isize - 40, c.w - 48, 28, 8, ui::accent(), 40);
-            c.text(36, c.h as isize - 34, &self.note, SMALL, false, ui::WHITE);
+    fn draw_control(&self, c: &mut Canvas, k: &Control) {
+        let (x, y, w, h) = (k.x, k.y, k.w, k.h);
+        let on = Self::chosen(k.act);
+        let hot = ui::hovered(x, y, w, h);
+        let mut button = |label: &str, main: bool| {
+            let (bg, fg) = if main { (ui::accent(), DARK_INK) } else { (Color::hex(0x32353b), ui::WHITE) };
+            ui::button(c, x, y, w, h, label, bg, fg);
+        };
+        let minutes = |m: u32| if m == 0 { String::from("Never") } else { alloc::format!("{m} min") };
+        match k.act {
+            Act::View(i) => view_card(c, x, y, w, h, i, on, hot),
+            Act::Slideshow(m) | Act::AutoLock(m) => button(&minutes(m), on),
+            Act::TextSize(s) => button(&alloc::format!("{s}"), on),
+            Act::Cursor(i) => button(["Block", "Bar", "Underline"][i as usize % 3], on),
+            Act::Scheduler(p) => button(POLICIES.iter().find(|q| q.0 == p).map_or("", |q| q.1), on),
+            Act::Sign(label) => button(label, !(label.starts_with("Remove") || label == "Cancel")),
+            Act::Flag(..) | Act::Firewall => ui::switch(c, x, y, on),
+            Act::Brightness | Act::Volume => {
+                let pct = if matches!(k.act, Act::Volume) { ac97::PLAYER.lock().volume } else { desktop::BRIGHTNESS.load(Ordering::Relaxed) as u32 };
+                ui::slider(c, x, y + h as isize / 2, w, pct as usize);
+                font::draw(c, x + w as isize + 18, y + 6, &alloc::format!("{pct}%"), 14, Weight::Regular, ui::WHITE);
+            }
+            Act::Accent(i) => {
+                let col = if i == 0 { ui::theme().accent } else { Color::hex(ui::ACCENTS[i as usize - 1].1) };
+                if on || hot {
+                    c.rrect(x - 4, y - 4, w + 8, h + 8, 5, ui::WHITE, if on { 255 } else { 90 });
+                    c.rrect(x - 2, y - 2, w + 4, h + 4, 4, BG, 255);
+                }
+                c.rrect(x, y, w, h, 3, col, 255);
+                if i == 0 {
+                    font::centered(c, x, w, y + 5, "A", 15, Weight::Semibold, DARK_INK);
+                }
+            }
+            Act::Background(i) => {
+                Self::frame(c, k, on, hot);
+                match self.previews.get(i) {
+                    Some(p) => ui::blit_rounded(c, p, x, y, 3),
+                    None => c.rrect(x, y, w, h, 3, CARD, 255),
+                }
+                let weight = if on { Weight::Semibold } else { Weight::Regular };
+                font::draw(c, x, y + h as isize + 5, ui::THEMES[i].name, 13, weight, if on { ui::WHITE } else { MUTED });
+            }
+            Act::Scheme(i) => {
+                let s = &term::SCHEMES[i];
+                Self::frame(c, k, on, hot);
+                // on its own canvas, so light mode leaves the scheme's colours alone
+                let mut p = Canvas::new(w, h, Color::hex(s.bg));
+                let e = font::draw(&mut p, 12, 10, "~ ", 13, Weight::Mono, Color::hex(s.ember)) as isize;
+                font::draw(&mut p, 12 + e, 10, "ls notes", 13, Weight::Mono, Color::hex(s.text));
+                for (n, col) in [s.text, s.dim, s.ember, s.ok, s.warn, s.err].into_iter().enumerate() {
+                    p.fill_rect(12 + n as isize * 26, 44, 20, 14, Color::hex(col));
+                }
+                ui::blit_rounded(c, &p, x, y, 3);
+                let weight = if on { Weight::Semibold } else { Weight::Regular };
+                font::draw(c, x, y + h as isize + 5, s.name, 13, weight, if on { ui::WHITE } else { MUTED });
+            }
         }
+    }
+
+    /// The border around the chosen picture, or the one under the mouse.
+    fn frame(c: &mut Canvas, k: &Control, on: bool, hot: bool) {
+        if on || hot {
+            c.rrect(k.x - 4, k.y - 4, k.w + 8, k.h + 8, 6, if on { ui::accent() } else { Color::hex(0x5a5f67) }, 255);
+            c.rrect(k.x - 2, k.y - 2, k.w + 4, k.h + 4, 4, BG, 255);
+        }
+    }
+
+    fn render_background(&mut self, c: &mut Canvas) {
+        // two pictures a frame: decoding all sixteen at once would stall the screen
+        for t in ui::THEMES.iter().skip(self.previews.len()).take(2) {
+            let mut p = Canvas::new(176, 99, t.top);
+            ui::wallpaper(&mut p, t);
+            self.previews.push(p);
+        }
+        let t = ui::theme();
+        let about = if t.caption.is_empty() { "Painted for Ferrum" } else { t.caption };
+        font::draw(c, X0, 588, about, 13, Weight::Regular, MUTED);
+        font::draw(c, X0, 631, "Change the background every", 15, Weight::Semibold, ui::WHITE);
+    }
+
+    fn render_terminal(&mut self, c: &mut Canvas) {
+        font::draw(c, X0, 301, "Text size", 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, X0, 351, "Cursor", 15, Weight::Semibold, ui::WHITE);
+        font::draw(c, X0, 401, "Blinking cursor", 15, Weight::Semibold, ui::WHITE);
+
+        // how the terminal looks with these choices
+        let s = term::scheme();
+        let size = term::SIZE.load(Ordering::Relaxed) as u16;
+        let (lh, cw) = (size as isize * 3 / 2, font::width("0", size, Weight::Mono).max(1));
+        let mut p = Canvas::new(PAGE_W, 206, Color::hex(s.bg));
+        let lines: [&[(&str, u32)]; 5] = [
+            &[("ferrum ~ ", s.ember), ("ps | grep shell", s.text)],
+            &[("  2  ", s.dim), ("shell    ", s.text), ("running", s.ok)],
+            &[("ferrum ~ ", s.ember), ("cat missing.txt", s.text)],
+            &[("cat: missing.txt: no such file", s.err)],
+            &[("ferrum ~ ", s.ember)],
+        ];
+        for (r, parts) in lines.iter().enumerate() {
+            let y = 14 + r as isize * lh;
+            let mut col = 0usize;
+            for (text, ink) in parts.iter() {
+                font::draw(&mut p, 16 + (col * cw) as isize, y, text, size, Weight::Mono, Color::hex(*ink));
+                col += text.chars().count();
+            }
+            if r == 4 {
+                let (x, h, ink) = (16 + (col * cw) as isize, lh as usize, Color::hex(s.ember));
+                match term::CURSOR.load(Ordering::Relaxed) {
+                    1 => p.fill_rect(x, y, 2, h - 4, ink),
+                    2 => p.fill_rect(x, y + lh - 5, cw, 2, ink),
+                    _ => p.fill_rect(x, y - 1, cw, h - 2, ink),
+                }
+            }
+        }
+        ui::blit_rounded(c, &p, X0, 448, 4);
     }
 }
 
@@ -817,5 +1119,65 @@ impl Drop for Settings {
         if face::mode() == face::Mode::Enroll {
             face::stop("");
         }
+    }
+}
+
+/// One choice on the View page: a small drawing of the desktop, its name and what it has.
+#[allow(clippy::too_many_arguments)]
+fn view_card(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, i: u8, on: bool, hot: bool) {
+    c.rrect(x, y, w, h, 6, Color::hex(if on || hot { 0x32353b } else { 0x24262b }), 255);
+    let (px, py, pw, ph) = (x + 12, y + 12, w - 24, 119usize);
+    let mut p = Canvas::new(pw, ph, Color::hex(0x2c4a66));
+    p.vline_gradient(0, 0, pw, ph, Color::hex(0x3a5f80), Color::hex(0x1b2c40));
+    let (bar, body, edge) = (Color::hex(0x15171a), Color::hex(0xe9ebee), Color::hex(0xb9bec5));
+    let hot_iron = crate::elements::HOT;
+    match i {
+        0 => {
+            // the rail and the table
+            p.fill_rect(0, 0, 9, ph, bar);
+            p.fill_rect(2, 3, 5, 5, hot_iron);
+            for e in crate::elements::TABLE.iter() {
+                let (tx, ty) = (22 + e.col as isize * 15, 22 + e.row as isize * 15);
+                p.fill_rect(tx, ty, 13, 13, if e.symbol == "Te" { hot_iron } else { e.group.color() });
+            }
+        }
+        1 => {
+            // icons, a window and the taskbar
+            for k in 0..5 {
+                p.rrect(6, 7 + k * 18, 10, 10, 2, [hot_iron, Color::hex(0x4a90c4), Color::hex(0xc9962e)][k as usize % 3], 255);
+            }
+            p.rrect(56, 20, 108, 68, 3, body, 255);
+            p.fill_rect(56, 23, 108, 7, edge);
+            p.fill_rect(156, 22, 6, 6, Color::hex(0xc42b1c));
+            p.fill_rect(0, ph as isize - 13, pw, 13, bar);
+            for k in 0..7 {
+                p.rrect(68 + k * 11, ph as isize - 10, 8, 8, 2, if k == 0 { hot_iron } else { Color::hex(0x7d8790) }, 255);
+            }
+        }
+        _ => {
+            // menu bar, a window and the dock
+            p.fill_rect(0, 0, pw, 8, bar);
+            p.fill_rect(5, 2, 5, 4, hot_iron);
+            p.rrect(50, 20, 112, 66, 5, body, 255);
+            p.fill_rect(50, 25, 112, 4, edge);
+            for (k, col) in [0xf0574c, 0xf0b429, 0x3fb950].into_iter().enumerate() {
+                p.disc(57 + k as isize * 7, 24, 2, Color::hex(col), 255);
+            }
+            p.rrect(46, ph as isize - 18, 120, 15, 5, Color::hex(0xc8d2da), 150);
+            for k in 0..9 {
+                p.rrect(51 + k * 12, ph as isize - 15, 9, 9, 3, if k == 0 { hot_iron } else { Color::hex([0x4a90c4, 0x8a5fae, 0xc9962e][k as usize % 3]) }, 255);
+            }
+        }
+    }
+    ui::blit_rounded(c, &p, px, py, 4);
+    if on {
+        c.rrect_outline(x, y, w, h, 6, ui::accent(), 255);
+        c.rrect_outline(x + 1, y + 1, w - 2, h - 2, 5, ui::accent(), 255);
+    }
+    let i = i as usize % prefs::VIEWS.len();
+    font::draw(c, x + 14, y + 144, prefs::VIEWS[i].1, 17, Weight::Semibold, ui::WHITE);
+    let about = ["The original: a table of elements and a slim rail", "Taskbar, start menu and icons on the desktop", "Menu bar on top, dock below, round window buttons"][i];
+    for (k, line) in font::wrap(about, 13, Weight::Regular, w - 28).iter().enumerate() {
+        font::draw(c, x + 14, y + 172 + k as isize * 19, line, 13, Weight::Regular, MUTED);
     }
 }

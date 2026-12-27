@@ -40,6 +40,7 @@ mod gdt;
 mod gfx;
 mod html;
 mod interrupts;
+mod jingle;
 mod keyboard;
 mod labcmd;
 mod labsim;
@@ -58,6 +59,8 @@ mod sync;
 mod syscall;
 mod task;
 mod term;
+mod prefs;
+mod elements;
 mod time;
 mod ui;
 mod userprog;
@@ -101,7 +104,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let tsc_hz = time::calibrate();
     let kernel_entry_us = time::ticks_to_us(entry_tsc);
 
-    // The boot screen is just the Ferrum mark and a spinner; the step-by-step
+    // The boot screen shows an atom of iron filling up; the step-by-step
     // log below goes to the serial port (the screen console stays off).
     let layout = boot_screen::draw_intro().expect("display not initialised");
 
@@ -202,8 +205,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     task::init();
     step_ok("Scheduler", "preemptive, Round Robin 20 ms (Priority switchable live)");
     step_ok("System calls", "int 0x80 gate open to ring 3");
-    let (tw, th) = apps::terminal_size(info.width, info.height);
-    term::init(tw, th);
+    term::init();
+    if ata::sectors() != 0 {
+        prefs::load();
+    }
     boot_screen::progress(&layout, 75, 100);
 
     // Boot time = power-on until the kernel finished initialising
@@ -219,9 +224,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         &mut text,
         format_args!("Booted in {}.{:02} s", ready_us / 1_000_000, ready_us / 10_000 % 100),
     );
-    boot_screen::footer(&layout, text.as_str(), palette::OK);
-    sound::boot_chime();
-    boot_screen::finish(&layout, 700);
+    boot_screen::finish(&layout, text.as_str(), 1100);
 
     // ---- start the processes -----------------------------------------------------
     task::spawn_kernel("desktop", 8, desktop::run);
@@ -235,13 +238,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         task::spawn_kernel("httpd", 5, httpd::daemon);
         task::spawn_kernel("chatd", 4, apps_chat::daemon);
         task::spawn_kernel("faced", 5, face::daemon);
-        if usb::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
-            task::spawn_kernel("usbd", 9, usb::daemon);
-        }
-        if ac97::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
-            task::spawn_kernel("audiod", 9, ac97::daemon);
-        }
     }
+    if usb::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
+        task::spawn_kernel("usbd", 9, usb::daemon);
+    }
+    if ac97::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
+        task::spawn_kernel("audiod", 9, ac97::daemon);
+    }
+    task::spawn_kernel("welcome", 5, jingle::welcome);
     task::spawn_kernel("reaper", 3, || loop {
         task::cleanup();
         semaphore::check_and_recover(); // deadlock detector

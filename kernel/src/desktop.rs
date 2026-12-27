@@ -1,68 +1,36 @@
 //! The Ferrum desktop: a compositing window manager running as a kernel process.
 //!
-//! Every frame it paints the wallpaper, the desktop widgets, the windows (back to
-//! front), the top bar, the dock, menus, notifications and the mouse cursor into
+//! Every frame it paints the wallpaper, the home screen's table of elements or the
+//! windows (back to front), the rail, menus, notifications and the mouse cursor into
 //! an off-screen canvas, then copies that canvas to the real framebuffer in one go
 //! (no flicker). Look and feel (themes, icons, glass) lives in `ui.rs`.
 
 use crate::apps::{self, App};
 use crate::canvas::Canvas;
 use crate::font::{self, Weight};
-use crate::gfx::{self, palette, Color, FontSize};
+use crate::gfx::{self, palette, Color};
 use crate::keyboard::{self, Key, Target};
 use crate::ui::{self, Icon};
-use crate::{interrupts, memory, mouse, shell, task, term, time, xray};
+use crate::elements::{self, Act, TABLE};
+use crate::prefs::{view, View};
+use views::{cap_w, win_r};
+use crate::ui::Glyph;
+use crate::{interrupts, mouse, prefs, shell, task, term, time, xray};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub const TITLE_H: usize = 40;
-/// The desktop has no top bar any more: everything lives in the taskbar.
-pub const TOPBAR_H: usize = 0;
-/// Height of the taskbar at the bottom of the screen.
-pub const TASKBAR_H: usize = 64;
-/// taskbar slot (hover square) and icon size
-const SLOT: usize = 52;
-const ICON: usize = 40;
-const WIN_R: usize = 8;
-/// the "Search" box next to the start button
-const SEARCH_W: usize = 230;
-/// the corner of the taskbar with the time and date
-const CLOCK_W: isize = 96;
-/// shortcuts on the desktop (double-click to open), like Windows
-const DESK: [AppKind; 9] = [
-    AppKind::Files,
-    AppKind::Browser,
-    AppKind::Assistant,
-    AppKind::Games,
-    AppKind::Weather,
-    AppKind::Clock,
-    AppKind::Music,
-    AppKind::Terminal,
-    AppKind::Settings,
-];
-/// apps always on the taskbar; any other open app is added after them
-const PINNED: [AppKind; 9] = [
-    AppKind::Files,
-    AppKind::Browser,
-    AppKind::Assistant,
-    AppKind::Games,
-    AppKind::Weather,
-    AppKind::Clock,
-    AppKind::Notes,
-    AppKind::Terminal,
-    AppKind::Settings,
-];
-/// gap before the apps that are open but not pinned
-const DOCK_GAP: isize = 14;
-const DESK_W: usize = 92;
-const DESK_H: usize = 96;
+mod views;
 
-fn desk_cell(i: usize) -> (isize, isize) {
-    (14, 14 + (i * (DESK_H + 6)) as isize)
-}
+/// Height of a window's tab, which sits on top of its content.
+pub const TITLE_H: usize = 36;
+/// Width of the rail on the left edge: home, open windows, status and time.
+pub const RAIL_W: usize = 64;
+/// a tile on the rail, and the distance from one to the next
+const SLOT: usize = 44;
+const SLOT_STEP: isize = 52;
 /// width of a caption button (minimise, maximise, close)
-const CAP_W: usize = 46;
+const CAP_W: usize = 34;
 
 static XRAY: AtomicBool = AtomicBool::new(false);
 /// Requests from other processes (the shell) to open windows.
@@ -95,14 +63,28 @@ pub fn request_power(restart: bool) {
 static NOTES: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
 
 /// Quick settings: warm screen colours, hide notifications, screen brightness (30..100).
+/// height of the parts at the bottom of the rail: time, and the status symbols above it
+const RAIL_TIME: isize = 104;
+const RAIL_STATUS: isize = 112;
+/// how long the table takes to forge
+const FORGE_MS: u64 = 700;
+
+/// Centre of the account picture on the lock screen.
+fn lock_face(w: usize, h: usize) -> (isize, isize) {
+    match view() {
+        View::Ferrum => (230, h as isize - 250),
+        View::Windows => (w as isize / 2, h as isize * 62 / 100 - 30),
+        View::Mac => (w as isize / 2, h as isize * 73 / 100 - 30),
+    }
+}
+
 pub static NIGHT_LIGHT: AtomicBool = AtomicBool::new(false);
 pub static DO_NOT_DISTURB: AtomicBool = AtomicBool::new(false);
 pub static BRIGHTNESS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(100);
 
-/// the taskbar area with the network and shield icons, left of the clock
-const QUICK_W: isize = 76;
+/// the Quick settings panel
 const QUICK_PW: usize = 372;
-const QUICK_PH: usize = 350;
+const QUICK_PH: usize = 392;
 
 pub fn notify(title: &str, detail: &str) {
     if DO_NOT_DISTURB.load(Ordering::Relaxed) {
@@ -206,14 +188,14 @@ impl AppKind {
             "network" | "net" => AppKind::Network,
             "music" | "player" | "songs" => AppKind::Music,
             "chat" | "messages" => AppKind::Chat,
-            _ => return None,
+            other => return AppKind::ALL.into_iter().find(|k| elements::of(*k).symbol.eq_ignore_ascii_case(other)),
         })
     }
 
     /// Apps drawn light in light mode. Games, Paint, the browser, Weather and Music
     /// are mostly pictures and keep their own colours.
     pub fn lightable(self) -> bool {
-        !matches!(self, AppKind::Games | AppKind::Paint | AppKind::Browser | AppKind::Weather | AppKind::Music)
+        !matches!(self, AppKind::Terminal | AppKind::Games | AppKind::Paint | AppKind::Browser | AppKind::Weather | AppKind::Music)
     }
 
     pub fn icon(self) -> Icon {
@@ -250,6 +232,8 @@ struct Window {
     minimized: bool,
     /// tick when the window appeared (for the open animation)
     born: u64,
+    /// the tile it grows out of: x, y and size
+    from: Option<(isize, isize, usize)>,
     /// position and content size before it was maximised
     restore: Option<(isize, isize, usize, usize)>,
 }
@@ -262,20 +246,39 @@ impl Window {
         self.content.h + TITLE_H
     }
     fn contains(&self, px: isize, py: isize) -> bool {
-        !self.minimized && ui::inside(px, py, self.x, self.y, self.w(), self.h())
+        let w = if py < self.y + TITLE_H as isize { self.tab_w() } else { self.w() };
+        !self.minimized && ui::inside(px, py, self.x, self.y, w, self.h())
     }
-    /// Centre of the close (red) and minimise (yellow) buttons.
-    /// Centres of the caption buttons, right to left: close, maximise, minimise.
+    /// The tab is only as wide as its name and buttons need.
+    fn tab_w(&self) -> usize {
+        if view() != View::Ferrum {
+            return self.w(); // an ordinary title bar
+        }
+        let caps = if self.app.resizable() { 3 } else { 2 };
+        (TITLE_H + 12 + font::width(self.kind.title(), 14, Weight::Semibold) + 18 + caps * CAP_W).min(self.w())
+    }
+    /// Centres of the tab's buttons, right to left: close, maximise, minimise.
     fn close_button(&self) -> (isize, isize) {
-        (self.x + self.w() as isize - CAP_W as isize / 2, self.y + TITLE_H as isize / 2)
+        let y = self.y + TITLE_H as isize / 2;
+        if view() == View::Mac {
+            return (self.x + 18, y);
+        }
+        (self.x + self.tab_w() as isize - cap_w() as isize / 2, y)
     }
     fn max_button(&self) -> (isize, isize) {
         let (x, y) = self.close_button();
-        (x - CAP_W as isize, y)
+        // apps with a fixed size have no such button
+        if !self.app.resizable() {
+            return (-9999, y);
+        }
+        (if view() == View::Mac { x + 44 } else { x - cap_w() as isize }, y)
     }
     fn min_button(&self) -> (isize, isize) {
         let (x, y) = self.close_button();
-        (x - 2 * CAP_W as isize, y)
+        if view() == View::Mac {
+            return (x + 22, y);
+        }
+        (x - if self.app.resizable() { 2 } else { 1 } * cap_w() as isize, y)
     }
 }
 
@@ -287,29 +290,6 @@ struct Toast {
     alarm: bool,
     born: u64,
 }
-
-/// What a click in the launcher's bottom row does.
-#[derive(Clone, Copy)]
-enum Power {
-    XRay,
-    Lock,
-    Reboot,
-    Shutdown,
-}
-
-const POWER: [(&str, Power); 4] = [
-    ("X-Ray", Power::XRay),
-    ("Lock", Power::Lock),
-    ("Restart", Power::Reboot),
-    ("Shut down", Power::Shutdown),
-];
-const LAUNCH_W: usize = 784;
-const LAUNCH_H: usize = 560;
-const LAUNCH_COLS: usize = 7;
-const CELL_W: usize = 104;
-const CELL_H: usize = 108;
-/// the start menu's account and power row
-const FOOT_H: usize = 66;
 
 /// Where the press that is currently held began.
 #[derive(Clone, Copy)]
@@ -347,9 +327,6 @@ pub struct Desktop {
     /// wallpaper + widgets, rebuilt at most once a second
     bg: Canvas,
     bg_key: u64,
-    /// pixels of the dock area (rows from `dock_strip_top` down) when nothing covers it
-    dock_cache: Vec<u32>,
-    dock_key: u64,
     /// screen fades in from black after boot and after signing in
     fade_from: u64,
     was_locked: bool,
@@ -367,17 +344,32 @@ pub struct Desktop {
     /// for double-clicking a title bar
     last_title_click: u64,
     last_title_kind: Option<AppKind>,
-    /// the selected desktop shortcut and when it was last clicked (for double-click)
+    /// the view drawn last, to notice a new choice
+    view: View,
+    /// Mac style: the menu behind the Fe mark is open
+    fe_menu: bool,
+    /// Windows style: the selected desktop icon and when it was clicked
     desk_sel: Option<usize>,
     desk_click: u64,
+    /// when the home screen last appeared, for the tiles that cool down
+    home_since: u64,
+    was_home: bool,
+    /// the tile picked with the arrow keys, and where the mouse was then
+    picked: Option<usize>,
+    picked_at: (i32, i32),
+    /// last key, click or movement, for locking by itself
+    last_input: u64,
+    /// when the background last changed, for the slideshow
+    slide_at: u64,
 }
 
 /// Right-click menu on the desktop.
-const MENU: [(&str, Icon); 7] = [
+const MENU: [(&str, Icon); 8] = [
     ("Open Terminal", Icon::Terminal),
     ("Ferrum Browser", Icon::Browser),
     ("Ask Ferrum AI", Icon::Assistant),
     ("Next background", Icon::Paint),
+    ("Next view", Icon::TaskManager),
     ("Settings", Icon::Settings),
     ("X-Ray mode", Icon::Monitor),
     ("Lock screen", Icon::Security),
@@ -416,6 +408,7 @@ pub fn run() {
     let (w, h) = gfx::with_display(|d| (d.width(), d.height())).unwrap();
     let mut wallpaper = Canvas::new(w, h, palette::BG_TOP);
     ui::wallpaper(&mut wallpaper, ui::theme());
+    ui::make_frost(&wallpaper);
     let mut d = Desktop {
         w,
         h,
@@ -438,8 +431,6 @@ pub fn run() {
         query: String::new(),
         bg: Canvas::new(w, h, palette::BG_TOP),
         bg_key: u64::MAX,
-        dock_cache: Vec::new(),
-        dock_key: u64::MAX,
         fade_from: interrupts::ticks(),
         was_locked: true,
         cursor_save: Vec::new(),
@@ -450,11 +441,19 @@ pub fn run() {
         quick: false,
         last_title_click: 0,
         last_title_kind: None,
+        view: view(),
+        fe_menu: false,
         desk_sel: None,
         desk_click: 0,
+        home_since: 0,
+        was_home: false,
+        picked: None,
+        picked_at: (0, 0),
+        last_input: interrupts::ticks(),
+        slide_at: interrupts::ticks(),
     };
     if crate::net::UP.load(Ordering::Relaxed) {
-        notify("Network connected", "10.0.2.15 - open Ferrum Browser (F3) to surf the web");
+        notify("Network connected", "Your address is 10.0.2.15.");
     }
     // Redraw only when something changed (input, terminal output, alerts) or when
     // an animated view needs its next frame. A full-screen redraw is expensive,
@@ -463,6 +462,7 @@ pub fn run() {
     let mut last_keys = u64::MAX;
     let mut last_term = u64::MAX;
     let mut last_report = 0u64;
+    let mut last_save = 0u64;
     let mut was_hot = false;
     let mut last_move = 0u64;
     loop {
@@ -488,10 +488,31 @@ pub fn run() {
             }
             dirty = true;
         }
+        if d.view != view() {
+            d.view = view();
+            d.view_changed();
+            dirty = true;
+        }
         if d.theme != ui::theme_index() {
             d.theme = ui::theme_index();
             ui::wallpaper(&mut d.wallpaper, ui::theme());
+            ui::make_frost(&d.wallpaper);
+            d.slide_at = start;
             dirty = true;
+        }
+        if moved || keys != last_keys || d.prev_buttons != 0 {
+            d.last_input = start;
+        }
+        let idle = |since: u64, minutes: u32| minutes > 0 && start.saturating_sub(since) > minutes as u64 * 60_000;
+        if !d.locked && idle(d.last_input, prefs::AUTO_LOCK.load(Ordering::Relaxed)) {
+            d.lock();
+        }
+        if idle(d.slide_at, prefs::SLIDESHOW.load(Ordering::Relaxed)) {
+            ui::set_theme(ui::theme_index() + 1);
+        }
+        if start / 1000 != last_save {
+            last_save = start / 1000;
+            prefs::save_changes();
         }
         let term_v = term::version();
         dirty |= term_v != last_term;
@@ -500,7 +521,8 @@ pub fn run() {
         let animating = d.windows.iter().any(|w| start.saturating_sub(w.born) < ANIM_MS + 40)
             || d.windows.iter().any(|w| !w.minimized && w.app.wants_frames())
             || d.locked
-            || d.fading();
+            || d.fading()
+            || d.forging();
         let interval = if d.drag.is_some() || d.windows.iter().any(|w| !w.minimized && w.kind == AppKind::Games && w.app.wants_frames()) {
             16 // the game runs at 60 frames per second
         } else if animating || XRAY.load(Ordering::Relaxed) {
@@ -510,11 +532,11 @@ pub fn run() {
         } else {
             500
         };
-        // Where hovering changes the picture at once (dock, menus, top bar) the
+        // Where hovering changes the picture at once (home screen, rail, menus) the
         // whole screen follows the mouse; elsewhere only the cursor moves at full
         // speed and hover effects catch up every 50 ms.
-        let my = mouse::Y.load(Ordering::Relaxed).max(0) as usize;
-        let hot = d.launcher_open || d.quick || d.switcher.is_some() || d.menu.is_some() || d.locked || my >= d.dock_strip_top() || my < TOPBAR_H;
+        let (mx, my) = (mouse::X.load(Ordering::Relaxed) as isize, mouse::Y.load(Ordering::Relaxed) as isize);
+        let hot = d.home() || d.quick || d.switcher.is_some() || d.menu.is_some() || d.locked || d.near_bars(mx, my);
         // full redraws for hover effects at most ~60 times a second; in between
         // only the cursor moves, so the pointer never waits for a whole frame
         let hover_due = moved && start - last_frame >= if hot || was_hot { 16 } else { 50 };
@@ -571,6 +593,8 @@ impl Desktop {
         let mut win = self.windows.remove(i);
         if win.minimized {
             win.born = interrupts::ticks();
+            let slot = self.rail_apps().iter().position(|k| *k == win.kind).unwrap_or(0) + 1;
+            win.from = (view() == View::Ferrum).then_some(((RAIL_W - SLOT) as isize / 2, Self::rail_slot(slot), SLOT));
         }
         win.minimized = false;
         self.windows.push(win);
@@ -584,18 +608,12 @@ impl Desktop {
             return;
         }
         let (cw, ch) = apps::content_size(kind, self.w, self.h);
-        let free_h = self.h - TOPBAR_H - TASKBAR_H;
-        let (x, y) = match kind {
-            AppKind::Terminal => (136, TOPBAR_H as isize + 14), // right of the desktop shortcuts
-            _ => (
-                (self.w as isize - cw as isize) / 2 + self.cascade,
-                (TOPBAR_H as isize + (free_h as isize - (ch + TITLE_H) as isize) / 2 + self.cascade / 2)
-                    .max(TOPBAR_H as isize + 6),
-            ),
-        };
-        self.cascade = (self.cascade + 30) % 150;
+        let (ax, ay, aw, ah) = self.area();
+        let x = ax as isize + (aw as isize - cw as isize) / 2 + self.cascade - 60;
+        let y = ay as isize + ((ah as isize - (ch + TITLE_H) as isize) / 2 + self.cascade / 2 - 30).max(8);
+        self.cascade = (self.cascade + 40) % 160;
         let content = Canvas::new(cw, ch, ui::WIN_BG);
-        self.windows.push(Window { kind, x, y, content, app: App::new(kind), minimized: false, born: interrupts::ticks(), restore: None });
+        self.windows.push(Window { kind, x, y, content, app: App::new(kind), minimized: false, born: interrupts::ticks(), from: None, restore: None });
         self.update_focus();
     }
 
@@ -642,8 +660,13 @@ impl Desktop {
         BUSY.store(true, Ordering::Relaxed);
         crate::face::stop("");
         task::spawn_kernel("poweroff", 8, || {
+            // the files are saved while the music plays
+            let start = interrupts::ticks();
+            let ms = crate::jingle::goodbye();
+            let ready = interrupts::ticks();
             let _ = crate::fs::save_to_disk();
-            crate::sound::shutdown_chime();
+            crate::serial_println!("goodbye: music ready in {} ms", ready - start);
+            task::sleep_ms((ready + ms).saturating_sub(interrupts::ticks()));
             BUSY.store(false, Ordering::Relaxed);
         });
         let text = if restart { "Restarting" } else { "Shutting down" };
@@ -667,12 +690,12 @@ impl Desktop {
         }
     }
 
-    /// Fills the space between the top bar and the dock, or restores.
+    /// Fills the space right of the rail, or restores.
     fn toggle_maximize(&mut self, i: usize) {
         if !self.windows[i].app.resizable() {
             return;
         }
-        let (sw, sh) = (self.w, self.h);
+        let (ax, ay, aw, ah) = self.area();
         let w = &mut self.windows[i];
         match w.restore.take() {
             Some((x, y, cw, ch)) => {
@@ -682,36 +705,168 @@ impl Desktop {
             }
             None => {
                 w.restore = Some((w.x, w.y, w.content.w, w.content.h));
-                w.x = 0;
-                w.y = TOPBAR_H as isize;
-                let cw = sw;
-                let ch = sh - TOPBAR_H - TASKBAR_H - TITLE_H;
-                w.content = Canvas::new(cw, ch, ui::WIN_BG);
+                w.x = ax as isize;
+                w.y = ay as isize;
+                w.content = Canvas::new(aw, ah - TITLE_H, ui::WIN_BG);
             }
         }
         w.born = interrupts::ticks();
+        w.from = None;
     }
 
     /// Dropping a window on the left or right edge fills that half of the screen.
     fn snap_half(&mut self, left: bool) {
         let Some(i) = self.top_visible() else { return };
-        let (half, ch) = (self.w / 2, self.h - TOPBAR_H - TASKBAR_H - TITLE_H);
+        let (ax, ay, aw, ah) = self.area();
+        let (half, ch) = (aw / 2, ah - TITLE_H);
         let w = &mut self.windows[i];
         if !w.app.resizable() || w.restore.is_some() {
             return;
         }
-        let x = w.x.clamp(0, (self.w - w.content.w) as isize);
+        let x = w.x.clamp(ax as isize, (self.w - w.content.w).max(ax) as isize);
         w.restore = Some((x, w.y, w.content.w, w.content.h));
-        w.x = if left { 0 } else { half as isize };
-        w.y = TOPBAR_H as isize;
+        w.x = (ax + if left { 0 } else { half }) as isize;
+        w.y = ay as isize;
         w.content = Canvas::new(half, ch, ui::WIN_BG);
         w.born = interrupts::ticks();
+        w.from = None;
     }
 
-    /// Apps matching the launcher search, in launcher order.
-    fn launcher_apps(&self) -> Vec<AppKind> {
-        let q = self.query.to_ascii_lowercase();
-        AppKind::ALL.iter().copied().filter(|k| q.is_empty() || k.title().to_ascii_lowercase().contains(&q)).collect()
+    /// The table is showing: it was asked for, or nothing else is open. In the other
+    /// views: the start menu or the list of all apps is open.
+    fn home(&self) -> bool {
+        self.launcher_open || (view() == View::Ferrum && self.top_visible().is_none())
+    }
+
+    fn go_home(&mut self) {
+        self.launcher_open = !self.launcher_open && (view() != View::Ferrum || self.top_visible().is_some());
+        self.query.clear();
+    }
+
+    /// Opens what the search says: one element, or a compound of several.
+    fn choose_query(&mut self) {
+        if let Some(ids) = elements::compound(&self.query) {
+            let mut kinds: Vec<AppKind> = Vec::new();
+            let runs = ids.iter().take(3).any(|&i| matches!(TABLE[i].act, Act::Run(_)));
+            for i in ids.into_iter().take(3) {
+                self.choose(i);
+                if let (Act::App(_) | Act::Game(_) | Act::Run(_), Some(w)) = (TABLE[i].act, self.windows.last()) {
+                    if !kinds.contains(&w.kind) {
+                        kinds.push(w.kind);
+                    }
+                }
+            }
+            if kinds.len() > 1 {
+                self.arrange(&kinds);
+            }
+            // the shell reads its keys only while the terminal has the focus
+            if let (true, Some(i)) = (runs, self.windows.iter().position(|w| w.kind == AppKind::Terminal)) {
+                self.raise(i);
+            }
+        } else if let Some(&i) = elements::search(&self.query).first() {
+            self.choose(i);
+        } else if let (true, Some(i)) = (self.query.is_empty(), self.picked) {
+            self.choose(i);
+        }
+    }
+
+    /// Puts these apps side by side. Apps with a fixed size keep it; the others
+    /// share the width that is left.
+    fn arrange(&mut self, kinds: &[AppKind]) {
+        let (ax, ay, free, ah) = self.area();
+        let ids: Vec<usize> = kinds.iter().filter_map(|k| self.windows.iter().position(|w| w.kind == *k)).collect();
+        let fixed: Vec<usize> = ids.iter().filter(|&&i| !self.windows[i].app.resizable()).map(|&i| self.windows[i].w()).collect();
+        let flex = ids.len() - fixed.len();
+        let used: usize = fixed.iter().sum();
+        let left = free.saturating_sub(used);
+        if used > free || (flex > 0 && left / flex < 400) {
+            return; // too wide together: they stay as they opened
+        }
+        let gap = if flex == 0 { left / (ids.len() + 1) } else { 0 };
+        let mut x = ax + gap;
+        for i in ids {
+            let w = &mut self.windows[i];
+            if w.app.resizable() {
+                if w.restore.is_none() {
+                    w.restore = Some((w.x, w.y, w.content.w, w.content.h));
+                }
+                w.content = Canvas::new(left / flex, ah - TITLE_H, ui::WIN_BG);
+                w.y = ay as isize;
+            } else {
+                w.y = (ay + ah.saturating_sub(w.h()) / 2) as isize;
+            }
+            w.x = x as isize;
+            x += w.w() + gap;
+        }
+    }
+
+    /// What a tile can tell about right now.
+    fn live_line(&self, i: usize) -> String {
+        let up = || uptime_text();
+        match TABLE[i].act {
+            Act::App(AppKind::About) => alloc::format!("Running for {}", up()),
+            Act::App(AppKind::Files) => alloc::format!("{} files, {} KB", crate::fs::list().len(), crate::fs::total_bytes() / 1024),
+            Act::App(AppKind::Monitor) => {
+                let m = crate::memory::stats();
+                alloc::format!("{} of {} MB in use", m.used_frames * 4 / 1024, m.usable_frames * 4 / 1024)
+            }
+            Act::App(AppKind::TaskManager) => alloc::format!("{} processes", task::with(|s| s.tasks.len())),
+            Act::App(AppKind::Clock) => prefs::clock_text(),
+            Act::App(AppKind::Settings) => alloc::format!("Background: {}", ui::theme().name),
+            Act::App(AppKind::Network) => String::from(if crate::net::UP.load(Ordering::Relaxed) { "Connected, 10.0.2.15" } else { "Not connected" }),
+            Act::App(AppKind::Security) => {
+                let fw = crate::security::FIREWALL.lock();
+                alloc::format!("Firewall {}, {} packets blocked", if fw.enabled { "on" } else { "off" }, fw.blocked)
+            }
+            Act::App(AppKind::Weather) => match crate::apps_daily::DESK_WEATHER.lock().as_ref() {
+                Some(w) => alloc::format!("{}\u{b0} in {}, {} to {}\u{b0}", w.temp, w.place, w.low, w.high),
+                None => String::new(),
+            },
+            Act::App(AppKind::Music) => {
+                let p = crate::ac97::PLAYER.lock();
+                String::from(if p.playing { "Playing now" } else { "" })
+            }
+            Act::Run(cmd) => alloc::format!("Runs {cmd} in the terminal"),
+            Act::App(k) if self.windows.iter().any(|w| w.kind == k) => String::from("Open"),
+            _ => String::new(),
+        }
+    }
+
+    /// Opens an element of the table.
+    fn choose(&mut self, i: usize) {
+        self.query.clear();
+        self.launcher_open = false;
+        self.picked = None;
+        let (tx, ty, size, step) = self.table_geometry();
+        let n = self.windows.len();
+        self.act_on(i);
+        // a new window grows out of its tile
+        if self.windows.len() > n && view() == View::Ferrum {
+            if let Some(w) = self.windows.last_mut() {
+                w.from = Some((tx + TABLE[i].col as isize * step, ty + TABLE[i].row as isize * step, size));
+            }
+        }
+    }
+
+    fn act_on(&mut self, i: usize) {
+        match TABLE[i].act {
+            Act::App(k) => self.open(k),
+            Act::Game(g) => {
+                self.open(AppKind::Games);
+                if let Some(App::Games(games)) = self.windows.last_mut().map(|w| &mut w.app) {
+                    games.start(g);
+                }
+            }
+            Act::Run(cmd) => {
+                self.open(AppKind::Terminal);
+                // Ctrl+U first: something may be half typed there
+                keyboard::route(Key::Char('\u{15}'), Target::Terminal);
+                cmd.chars().for_each(|ch| keyboard::route(Key::Char(ch), Target::Terminal));
+                keyboard::route(Key::Enter, Target::Terminal);
+            }
+            Act::XRay => toggle_xray(),
+            Act::Lock => self.lock(),
+        }
     }
 
     fn lock_key(&mut self, key: Key) {
@@ -768,29 +923,38 @@ impl Desktop {
     fn handle_keys(&mut self) {
         self.finish_switch();
         while let Some(key) = keyboard::pop() {
+            // USB keys raise no keyboard interrupt, so every key counts here
+            self.last_input = interrupts::ticks();
             if self.locked {
                 self.lock_key(key);
                 continue;
             }
-            if self.launcher_open {
+            if self.home() && !XRAY.load(Ordering::Relaxed) {
                 match key {
-                    Key::Escape => {
-                        self.launcher_open = false;
-                        self.query.clear();
-                    }
-                    Key::Enter => {
-                        if let Some(k) = self.launcher_apps().first().copied() {
-                            self.query.clear();
-                            self.open(k);
-                        }
+                    Key::Escape if self.quick => self.quick = false,
+                    Key::Escape if !self.query.is_empty() => self.query.clear(),
+                    Key::Escape => self.launcher_open = false,
+                    Key::Enter => self.choose_query(),
+                    Key::Left | Key::Right | Key::Up | Key::Down if self.query.is_empty() && view() == View::Ferrum => {
+                        let (dx, dy) = match key {
+                            Key::Left => (-1, 0),
+                            Key::Right => (1, 0),
+                            Key::Up => (0, -1),
+                            _ => (0, 1),
+                        };
+                        // the first press lands on the Terminal
+                        self.picked = Some(self.picked.map_or(2, |i| elements::neighbour(i, dx, dy)));
+                        self.picked_at = (mouse::X.load(Ordering::Relaxed) as i32, mouse::Y.load(Ordering::Relaxed) as i32);
                     }
                     Key::Backspace => {
                         self.query.pop();
                     }
-                    Key::Char(c) if !c.is_control() && self.query.len() < 24 => self.query.push(c),
+                    Key::Char(c) if !c.is_control() && self.query.len() < 28 => self.query.push(c),
                     _ => {}
                 }
-                continue;
+                if !matches!(key, Key::F(_) | Key::Print | Key::Tab) {
+                    continue;
+                }
             }
             if key == Key::Tab && keyboard::alt() {
                 let n = self.windows.len();
@@ -807,6 +971,12 @@ impl Desktop {
                 Key::F(1) => self.open(AppKind::Terminal),
                 Key::F(3) => self.open(AppKind::Browser),
                 Key::F(4) => self.open(AppKind::Assistant),
+                Key::F(9) if !self.launcher_open => {
+                    if let Some(i) = self.top_visible() {
+                        self.close(i);
+                    }
+                }
+                Key::F(10) => self.go_home(),
                 Key::F(11) => {
                     if let Some(i) = self.top_visible() {
                         self.toggle_maximize(i);
@@ -817,9 +987,8 @@ impl Desktop {
                 Key::Escape if self.quick => self.quick = false,
                 Key::Escape if XRAY.load(Ordering::Relaxed) => toggle_xray(),
                 _ => match self.top_visible() {
-                    Some(i) if self.windows[i].kind == AppKind::Terminal => keyboard::route(key, Target::Terminal),
-                    Some(i) => self.windows[i].app.on_key(key),
-                    None => {}
+                    Some(i) if !self.launcher_open => self.windows[i].app.on_key(key),
+                    _ => {}
                 },
             }
         }
@@ -839,18 +1008,17 @@ impl Desktop {
         self.prev_buttons = buttons;
 
         // the wheel scrolls the window under the mouse, even if it isn't focused
-        if wheel != 0 && !self.locked && !self.launcher_open {
+        if wheel != 0 && !self.locked && !self.home() {
             if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.contains(mx, my)) {
                 self.windows[i].app.on_wheel(wheel);
             }
         }
         // right click on the empty desktop opens the menu
         if right && !self.locked {
-            let empty = my >= TOPBAR_H as isize
-                && !self.launcher_open
+            let empty = !self.on_bars(mx, my)
+                && (view() == View::Ferrum || !self.launcher_open)
                 && !XRAY.load(Ordering::Relaxed)
-                && self.dock_hit(mx, my).is_none()
-                && !self.windows.iter().any(|w| !w.minimized && w.contains(mx, my));
+                && (self.home() || !self.windows.iter().any(|w| !w.minimized && w.contains(mx, my)));
             self.menu = if empty { Some((mx, my)) } else { None };
             return;
         }
@@ -858,10 +1026,11 @@ impl Desktop {
         if !left {
             // dropping a window on the top edge maximises it (snap)
             if let Some(Drag::Move(..)) = self.drag {
-                if mx <= 2 || mx >= self.w as isize - 3 {
-                    self.snap_half(mx <= 2);
-                }
-                if my <= TOPBAR_H as isize + 2 {
+                let (ax, ay, _, _) = self.area();
+                let left = mx <= ax as isize + 2;
+                if left || mx >= self.w as isize - 3 {
+                    self.snap_half(left);
+                } else if my <= ay as isize + 2 {
                     if let Some(i) = self.top_visible() {
                         if self.windows[i].restore.is_none() {
                             self.toggle_maximize(i);
@@ -876,10 +1045,10 @@ impl Desktop {
             Some(Drag::Move(ox, oy)) => {
                 self.acted = true;
                 if let Some(i) = self.top_visible() {
-                    let (sw, sh) = (self.w as isize, self.h as isize);
+                    let (ax, ay, aw, ah) = self.area();
                     let w = &mut self.windows[i];
-                    w.x = (mx - ox).clamp(-(w.w() as isize) + 100, sw - 100);
-                    w.y = (my - oy).clamp(TOPBAR_H as isize, sh - TASKBAR_H as isize - TITLE_H as isize);
+                    w.x = (mx - ox).clamp(ax as isize + 100 - w.tab_w() as isize, (ax + aw) as isize - 100);
+                    w.y = (my - oy).clamp(ay as isize, (ay + ah - TITLE_H) as isize);
                 }
                 return;
             }
@@ -901,7 +1070,7 @@ impl Desktop {
                 self.locked = false;
             } else if crate::face::has_face() && crate::face::mode() == crate::face::Mode::Off {
                 // a click on the account picture looks again
-                let (ax, ay) = (self.w as isize / 2, self.h as isize * 62 / 100);
+                let (ax, ay) = lock_face(self.w, self.h);
                 if ui::inside(mx, my, ax - 60, ay - 60, 120, 120) {
                     self.face_tried = true;
                     crate::face::start(crate::face::Mode::Unlock);
@@ -919,7 +1088,7 @@ impl Desktop {
                 self.quick_click(mx - px, my - py);
             } else {
                 self.quick = false;
-                if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W - QUICK_W && mx < self.w as isize - CLOCK_W {
+                if self.on_status(mx, my) {
                     return; // the click that closes it should not open it again
                 }
             }
@@ -937,55 +1106,37 @@ impl Desktop {
             return;
         }
 
-        // top bar: the Fe menu opens the launcher
-        if my < TOPBAR_H as isize {
-            if mx < 140 {
-                self.launcher_open = !self.launcher_open;
-                self.query.clear();
+        if view() != View::Ferrum && self.view_click(mx, my) {
+            return;
+        }
+        // the rail: home, windows, Quick settings, time
+        if view() == View::Ferrum && mx < RAIL_W as isize {
+            match self.rail_hit(mx, my) {
+                Some(0) => self.go_home(),
+                Some(n) => {
+                    let kind = self.rail_apps()[n - 1];
+                    // clicking the focused app's tile minimises it
+                    if !self.home() && self.focused() == Some(kind) {
+                        if let Some(i) = self.top_visible() {
+                            self.minimize(i);
+                        }
+                    } else {
+                        self.open(kind);
+                    }
+                }
+                None if self.rail_status(mx, my) => self.quick = true,
+                None if my >= self.h as isize - RAIL_TIME => self.open(AppKind::Clock),
+                None => {}
             }
             return;
         }
 
-        if self.launcher_open {
-            self.launcher_click(mx, my);
-            return;
-        }
-
-        // the search box opens the start menu, ready for typing
-        let (qx, qy, qw, qh) = self.dock_search();
-        if ui::inside(mx, my, qx, qy, qw, qh) {
-            self.launcher_open = true;
-            self.query.clear();
-            return;
-        }
-
-        // the network and shield icons open Quick settings
-        if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W - QUICK_W && mx < self.w as isize - CLOCK_W {
-            self.quick = true;
-            self.launcher_open = false;
-            return;
-        }
-
-        // the time in the corner opens the calendar
-        if my >= (self.h - TASKBAR_H) as isize && mx >= self.w as isize - CLOCK_W {
-            self.open(AppKind::Clock);
-            return;
-        }
-
-        // dock
-        if let Some(slot) = self.dock_hit(mx, my) {
-            if slot == 0 {
-                self.launcher_open = true;
-            } else {
-                let kind = self.dock_apps()[slot - 1];
-                // clicking the focused app's icon minimises it, like other desktops
-                if self.focused() == Some(kind) {
-                    if let Some(i) = self.top_visible() {
-                        self.minimize(i);
-                    }
-                } else {
-                    self.open(kind);
-                }
+        if self.home() {
+            if let Some(i) = self.table_hit(mx, my) {
+                self.choose(i);
+            } else if self.launcher_open {
+                self.launcher_open = false; // a click beside the table goes back
+                self.query.clear();
             }
             return;
         }
@@ -999,7 +1150,7 @@ impl Desktop {
                 let (cx, cy) = w.close_button();
                 let (nx, ny) = w.min_button();
                 let (zx, zy) = w.max_button();
-                let half = CAP_W as isize / 2;
+                let half = cap_w() as isize / 2;
                 let on = |bx: isize, by: isize| (mx - bx).abs() < half && (my - by).abs() <= TITLE_H as isize / 2;
                 if on(cx, cy) {
                     self.close(top);
@@ -1030,113 +1181,50 @@ impl Desktop {
                 w.app.on_click(lx, ly, cw, ch);
                 self.drag = Some(Drag::Content);
             }
-        } else if let Some(k) = (0..DESK.len()).find(|&k| {
-            let (x, y) = desk_cell(k);
-            ui::inside(mx, my, x, y, DESK_W, DESK_H)
-        }) {
-            // desktop shortcut: click selects, double-click opens
-            let now = interrupts::ticks();
-            if self.desk_sel == Some(k) && now.saturating_sub(self.desk_click) < 500 {
-                self.desk_sel = None;
-                self.open(DESK[k]);
-            } else {
-                self.desk_sel = Some(k);
-                self.desk_click = now;
-            }
         } else {
-            self.desk_sel = None;
-            // the widgets on the right: system card opens the System Monitor, weather the Weather app
-            let x = (self.w - 300 - 32) as isize;
-            if ui::inside(mx, my, x, 180, 300, 176) {
-                self.open(AppKind::Monitor);
-            } else if ui::inside(mx, my, x, 370, 300, 112) && crate::apps_daily::DESK_WEATHER.lock().is_some() {
-                self.open(AppKind::Weather);
-            }
+            self.desk_click_at(mx, my);
         }
     }
 
-    fn launcher_origin(&self) -> (isize, isize) {
-        let x = (self.w as isize - LAUNCH_W as isize) / 2;
-        let y = (self.h - TASKBAR_H - LAUNCH_H) as isize - 6;
-        (x, y)
+    // ---- the rail and the table -------------------------------------------------------
+
+    /// The open windows, in a fixed order so tiles do not jump around.
+    fn rail_apps(&self) -> Vec<AppKind> {
+        AppKind::ALL.into_iter().filter(|k| self.windows.iter().any(|w| w.kind == *k)).collect()
     }
 
-    fn launcher_click(&mut self, mx: isize, my: isize) {
-        let (x, y) = self.launcher_origin();
-        if !ui::inside(mx, my, x, y, LAUNCH_W, LAUNCH_H) {
-            self.launcher_open = false;
-            return;
-        }
-        for (i, kind) in self.launcher_apps().iter().enumerate() {
-            let (ix, iy) = launcher_cell(x, y, i);
-            if ui::inside(mx, my, ix, iy, CELL_W, CELL_H) {
-                self.query.clear();
-                self.open(*kind);
-                return;
-            }
-        }
-        for (i, (_, p)) in POWER.iter().enumerate() {
-            let (bx, by, bw, bh) = power_button(x, y, i);
-            if ui::inside(mx, my, bx, by, bw, bh) {
-                self.launcher_open = false;
-                match p {
-                    Power::XRay => toggle_xray(),
-                    Power::Lock => self.lock(),
-                    Power::Reboot => shell::execute("reboot"),
-                    Power::Shutdown => shell::execute("shutdown"),
-                }
-                return;
-            }
-        }
+    fn rail_slot(i: usize) -> isize {
+        if i == 0 { 10 } else { 24 + i as isize * SLOT_STEP }
     }
 
-    // ---- dock geometry --------------------------------------------------------------
-
-    /// The apps on the taskbar, in order: pinned ones, then other open apps.
-    fn dock_apps(&self) -> Vec<AppKind> {
-        let mut v: Vec<AppKind> = PINNED.to_vec();
-        // in a fixed order, so icons do not jump when another window is focused
-        for k in AppKind::ALL {
-            if !v.contains(&k) && self.windows.iter().any(|w| w.kind == k) {
-                v.push(k);
-            }
-        }
-        v
+    /// Slot under the mouse: 0 is home, then the open windows.
+    fn rail_hit(&self, mx: isize, my: isize) -> Option<usize> {
+        (0..=self.rail_apps().len()).find(|&i| ui::inside(mx, my, 0, Self::rail_slot(i) - 4, RAIL_W, SLOT + 8))
     }
 
-    fn dock_slots(&self) -> usize {
-        self.dock_apps().len() + 1 // start button + apps
+    fn rail_status(&self, mx: isize, my: isize) -> bool {
+        ui::inside(mx, my, 0, self.h as isize - RAIL_TIME - RAIL_STATUS, RAIL_W, RAIL_STATUS as usize)
     }
 
-    fn dock_rect(&self) -> (isize, isize, usize, usize) {
-        (0, (self.h - TASKBAR_H) as isize, self.w, TASKBAR_H)
+    /// (left, top, tile size, distance between tiles) of the table.
+    fn table_geometry(&self) -> (isize, isize, usize, isize) {
+        let free = self.w - RAIL_W;
+        let gap = 8;
+        let s = ((free - 80) / elements::COLS - gap).min((self.h - 170) / elements::ROWS - gap).min(112);
+        let step = s + gap;
+        let x = RAIL_W + (free - elements::COLS * step + gap) / 2;
+        let y = (self.h - elements::ROWS * step - 40) / 2;
+        (x as isize, y as isize, s, step as isize)
     }
 
-    /// Left edge of taskbar slot `i` (slot 0 is the start button); the row is centred.
-    fn dock_slot_x(&self, i: usize) -> isize {
-        let n = self.dock_slots();
-        let extra = n > PINNED.len() + 1;
-        let row = n * SLOT + (n - 1) * 4 + SEARCH_W + 4 + if extra { DOCK_GAP as usize } else { 0 };
-        let base = (self.w as isize - row as isize) / 2;
-        let gap = if i > PINNED.len() { DOCK_GAP } else { 0 };
-        if i == 0 { base } else { base + (SEARCH_W + 4) as isize + (i * (SLOT + 4)) as isize + gap }
+    fn table_hit(&self, mx: isize, my: isize) -> Option<usize> {
+        let (x, y, s, step) = self.table_geometry();
+        TABLE.iter().position(|e| ui::inside(mx, my, x + e.col as isize * step, y + e.row as isize * step, s, s))
     }
 
-    /// The search box: (x, y, w, h).
-    fn dock_search(&self) -> (isize, isize, usize, usize) {
-        let (_, dy, _, dh) = self.dock_rect();
-        (self.dock_slot_x(0) + SLOT as isize + 4, dy + (dh as isize - 40) / 2 - 2, SEARCH_W, 40)
-    }
-
-    fn dock_hit(&self, mx: isize, my: isize) -> Option<usize> {
-        let (_, dy, _, dh) = self.dock_rect();
-        if my < dy || my >= dy + dh as isize {
-            return None;
-        }
-        (0..self.dock_slots()).find(|&i| {
-            let sx = self.dock_slot_x(i);
-            mx >= sx && mx < sx + SLOT as isize
-        })
+    /// The table is still cooling down.
+    fn forging(&self) -> bool {
+        view() == View::Ferrum && self.home() && interrupts::ticks().saturating_sub(self.home_since) < FORGE_MS + 60
     }
 
     fn handle_alerts(&mut self) {
@@ -1178,51 +1266,53 @@ impl Desktop {
             self.put_cursor();
             return;
         }
-        // layer 1: wallpaper + widgets; the widgets only change once a second
+        // layer 1: the wallpaper, with the table on it when the home screen shows
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
-        let covered = self.launcher_open || self.windows.iter().any(|w| !w.minimized && w.contains(mx, my));
-        let desk_hover = if covered {
-            None
-        } else {
-            (0..DESK.len()).find(|&k| {
-                let (x, y) = desk_cell(k);
-                ui::inside(mx, my, x, y, DESK_W, DESK_H)
-            })
-        };
-        let code = |o: Option<usize>| o.map(|v| v as u64 + 1).unwrap_or(0);
-        let bg_key = (time::uptime_us() / 1_000_000) << 12 | code(desk_hover) << 8 | code(self.desk_sel) << 4 | self.theme as u64;
-        if bg_key != self.bg_key {
+        // the table replaces the windows; the start menu of the other views lies on top
+        let home = view() == View::Ferrum && self.home();
+        if home && !self.was_home {
+            self.home_since = if prefs::FORGE.load(Ordering::Relaxed) { now } else { 0 };
+        }
+        self.was_home = home;
+        // moving the mouse takes over from the arrow keys
+        if !home || self.picked_at != (mx as i32, my as i32) {
+            self.picked = None;
+        }
+        let under_mouse = if home && self.menu.is_none() && !self.quick { self.table_hit(mx, my) } else { None };
+        let hover = self.picked.or(under_mouse);
+        // everything the picture depends on: second, step of the animation, theme,
+        // tile under the mouse, typed text, open apps
+        let mut key = (time::uptime_us() / 1_000_000) << 20 | (self.theme as u64) << 1 | home as u64;
+        if home {
+            let age = now.saturating_sub(self.home_since);
+            key |= hover.map_or(0, |i| i as u64 + 1) << 8;
+            key ^= if age < FORGE_MS + 40 { age << 40 } else { 0 };
+            for b in self.query.bytes() {
+                key = key.rotate_left(7).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b as u64;
+            }
+            for k in self.rail_apps() {
+                key = key.rotate_left(5) ^ (k as u64 + 77);
+            }
+        }
+        let desk_hover = if self.home() || self.windows.iter().any(|w| !w.minimized && w.contains(mx, my)) { None } else { self.desk_hit(mx, my) };
+        if view() != View::Ferrum {
+            key |= desk_hover.map_or(0, |i| i as u64 + 1) << 8 | self.desk_sel.map_or(0, |i| i as u64 + 1) << 13;
+        }
+        if key != self.bg_key {
             self.bg.px.copy_from_slice(&self.wallpaper.px);
-            Self::draw_widgets(self.w, &mut self.bg);
-            Self::draw_desk_icons(&mut self.bg, desk_hover, self.desk_sel);
-            self.bg_key = bg_key;
+            if home {
+                self.draw_table(hover);
+            } else if view() != View::Ferrum {
+                self.draw_desk(desk_hover);
+            }
+            self.bg_key = key;
             t = perf_add(1, t);
         }
         self.screen.px.copy_from_slice(&self.bg.px);
         t = perf_add(0, t);
-
-        // layer 2: the dock. When no window reaches down to it, it can be drawn
-        // before the windows, and its pixels reused until something in it changes.
-        let y0 = self.dock_strip_top();
-        // a window's shadow reaches ~32 px below it; while opening it also sits 28 px lower
-        let now = interrupts::ticks();
-        let dock_free = !self.windows.iter().any(|w| {
-            let reach = if now.saturating_sub(w.born) < ANIM_MS { 64 } else { 34 };
-            !w.minimized && w.y + w.h() as isize + reach > y0 as isize
-        });
-        if dock_free {
-            let key = self.dock_key();
-            let n = (self.h - y0) * self.w;
-            if key == self.dock_key && self.dock_cache.len() == n {
-                self.screen.px[y0 * self.w..].copy_from_slice(&self.dock_cache);
-            } else {
-                self.draw_dock();
-                self.dock_cache.clear();
-                self.dock_cache.extend_from_slice(&self.screen.px[y0 * self.w..]);
-                self.dock_key = key;
-            }
-            t = perf_add(4, t);
+        if under_mouse.is_some() {
+            ui::HAND.store(true, Ordering::Relaxed);
         }
 
         // layer 3: windows, back to front. The app under the mouse learns where
@@ -1231,13 +1321,13 @@ impl Desktop {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let down = mouse::BUTTONS.load(Ordering::Relaxed) & 1 != 0;
-        let under = if self.launcher_open || self.menu.is_some() {
+        let under = if self.home() || self.menu.is_some() {
             None
         } else {
             self.windows.iter().rposition(|w| !w.minimized && w.contains(mx, my))
         };
         for i in 0..self.windows.len() {
-            if self.windows[i].minimized {
+            if home || self.windows[i].minimized {
                 continue;
             }
             let focused = Some(i) == top;
@@ -1260,11 +1350,7 @@ impl Desktop {
             if age < ANIM_MS {
                 draw_window_animated(&mut self.screen, &mut self.windows[i], focused, age);
             } else {
-                ui::begin_light(&self.screen);
                 draw_window(&mut self.screen, &self.windows[i], focused);
-                let w = &self.windows[i];
-                let r = if w.restore.is_some() { 0 } else { WIN_R };
-                ui::end_light(&mut self.screen, w.x, w.y, w.w(), w.h(), r, Some(TITLE_H));
             }
             t = perf_add(3, t);
         }
@@ -1272,23 +1358,22 @@ impl Desktop {
         // dragging a window to the top edge: preview where it will snap
         if let Some(Drag::Move(..)) = self.drag {
             let can = top.map(|i| self.windows[i].app.resizable()).unwrap_or(false);
-            if my <= TOPBAR_H as isize + 2 && can {
-                let ph = self.h - TOPBAR_H - TASKBAR_H - 10;
-                self.screen.rrect(8, TOPBAR_H as isize + 8, self.w - 16, ph, 14, ui::accent(), 45);
-                self.screen.rrect_outline(8, TOPBAR_H as isize + 8, self.w - 16, ph, 14, ui::accent(), 200);
+            let (ax, ay, aw, ah) = self.area();
+            if my <= ay as isize + 2 && can {
+                let (pw, ph) = (aw - 16, ah - 16);
+                self.screen.rrect(ax as isize + 8, ay as isize + 8, pw, ph, win_r(), ui::accent(), 60);
             }
         }
 
-        if !dock_free {
-            self.draw_dock();
-        }
-        if !self.launcher_open && self.dock_hit(mx, my).is_some() {
-            ui::HAND.store(true, Ordering::Relaxed);
+        if view() == View::Ferrum {
+            self.draw_rail(home);
+        } else {
+            if self.launcher_open {
+                self.draw_launcher();
+            }
+            self.draw_bars();
         }
         t = perf_add(4, t);
-        if self.launcher_open {
-            self.draw_launcher();
-        }
         if self.menu.is_some() {
             self.draw_menu();
         }
@@ -1331,36 +1416,6 @@ impl Desktop {
         interrupts::ticks().saturating_sub(self.fade_from) < 500
     }
 
-    /// First screen row of the dock area (its tooltip and shadow included).
-    fn dock_strip_top(&self) -> usize {
-        let (_, dy, _, _) = self.dock_rect();
-        (dy - 44).max(0) as usize
-    }
-
-    /// Everything the dock's picture depends on.
-    fn dock_key(&self) -> u64 {
-        let mx = mouse::X.load(Ordering::Relaxed) as isize;
-        let my = mouse::Y.load(Ordering::Relaxed) as isize;
-        let hover = if self.launcher_open { None } else { self.dock_hit(mx, my) };
-        // seconds (clock, CPU load) | theme | start open | hovered slot | focused app
-        let mut k = (time::uptime_us() / 1_000_000) << 24;
-        k |= (self.theme as u64) << 16 | (self.launcher_open as u64) << 15;
-        k |= hover.map(|h| h as u64 + 1).unwrap_or(0) << 8;
-        let (qx, qy, qw, qh) = self.dock_search();
-        k |= (ui::inside(mx, my, qx, qy, qw, qh) as u64) << 14;
-        let qz = self.w as isize - CLOCK_W - QUICK_W;
-        k |= ((self.quick || (my >= (self.h - TASKBAR_H) as isize && mx >= qz && mx < self.w as isize - CLOCK_W)) as u64) << 13;
-        k |= self.focused().map(|f| f as u64 + 1).unwrap_or(0);
-        k |= (ui::light() as u64) << 23;
-        k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        for (i, kind) in AppKind::ALL.iter().enumerate() {
-            if self.windows.iter().any(|w| w.kind == *kind) {
-                k ^= 1 << (20 + i);
-            }
-        }
-        k
-    }
-
     /// Saves the pixels under the mouse, then draws the cursor there.
     fn put_cursor(&mut self) {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
@@ -1394,7 +1449,7 @@ impl Desktop {
     fn menu_pos(&self, ox: isize, oy: isize) -> (isize, isize) {
         let h = (MENU.len() * MENU_ROW + 12) as isize;
         let x = ox.min(self.w as isize - MENU_W as isize - 8);
-        let y = oy.min((self.h - TASKBAR_H) as isize - h - 8).max(TOPBAR_H as isize + 4);
+        let y = oy.min(self.h as isize - h - 8).max(4);
         (x, y)
     }
 
@@ -1404,8 +1459,9 @@ impl Desktop {
             1 => self.open(AppKind::Browser),
             2 => self.open(AppKind::Assistant),
             3 => ui::set_theme(ui::theme_index() + 1),
-            4 => self.open(AppKind::Settings),
-            5 => toggle_xray(),
+            4 => prefs::VIEW.store((prefs::VIEW.load(Ordering::Relaxed) + 1) % prefs::VIEWS.len() as u8, Ordering::Relaxed),
+            5 => self.open(AppKind::Settings),
+            6 => toggle_xray(),
             _ => self.lock(),
         }
     }
@@ -1417,16 +1473,16 @@ impl Desktop {
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let h = MENU.len() * MENU_ROW + 12;
         let s = &mut self.screen;
-        flyout(s, x, y, MENU_W, h, 10);
+        flyout(s, x, y, MENU_W, h);
         for (i, (label, icon)) in MENU.iter().enumerate() {
             let iy = y + 6 + (i * MENU_ROW) as isize;
             if ui::inside(mx, my, x + 5, iy, MENU_W - 10, MENU_ROW) {
-                s.rrect(x + 5, iy + 1, MENU_W - 10, MENU_ROW - 2, 6, ui::WHITE, 18);
+                s.rrect(x + 5, iy + 1, MENU_W - 10, MENU_ROW - 2, 3, ui::WHITE, 18);
                 ui::HAND.store(true, Ordering::Relaxed);
             }
-            ui::icon(s, x + 14, iy + 8, 20, *icon);
-            font::draw(s, x + 46, iy + 8, label, 14, Weight::Regular, ui::TEXT);
-            if i == 2 || i == 5 {
+            ui::icon(s, x + 14, iy + 7, 22, *icon);
+            font::draw(s, x + 48, iy + 8, label, 14, Weight::Regular, ui::TEXT);
+            if i == 2 || i == 6 {
                 s.fill_rect(x + 12, iy + MENU_ROW as isize + 1, MENU_W - 24, 1, ui::HAIRLINE);
             }
         }
@@ -1435,49 +1491,63 @@ impl Desktop {
     fn draw_lock_screen(&mut self) {
         let (w, h) = (self.w, self.h);
         let now = interrupts::ticks();
+        let left_side = view() == View::Ferrum;
         let s = &mut self.screen;
-        // dim the wallpaper; deeper towards the bottom where the sign-in sits
-        s.vgradient_blend(0, 0, w, h, Color::rgb(0, 0, 0), 70, 150);
-        let (hh, mm, _) = time::rtc_time();
-        let clock = alloc::format!("{hh:02}:{mm:02}");
-        let cy = h as isize * 22 / 100;
-        let cw = font::width(&clock, 132, Weight::Light) as isize;
-        font::draw(s, (w as isize - cw) / 2, cy, &clock, 132, Weight::Light, ui::WHITE);
-        let date = date_text(true);
-        let dw = font::width(&date, 24, Weight::Regular) as isize;
-        font::draw(s, (w as isize - dw) / 2, cy + 176, &date, 24, Weight::Regular, Color::hex(0xe4e6eb));
+        if !left_side {
+            s.vgradient_blend(0, 0, w, h, Color::rgb(0, 0, 0), 60, 140);
+            let cy = h as isize * if view() == View::Mac { 10 } else { 18 } / 100;
+            font::centered(s, 0, w, cy, &prefs::clock_text(), 124, Weight::Light, ui::WHITE);
+            font::centered(s, 0, w, cy + 166, &date_text(true), 26, Weight::Regular, ui::WHITE);
+        }
+        // the picture stays as it is; only the side with the text gets darker
+        for y in 0..if left_side { h } else { 0 } {
+            for (x, p) in s.px[y * w..(y + 1) * w].iter_mut().enumerate().take(w * 3 / 4) {
+                *p = crate::canvas::darken(*p, (190 * (w * 3 / 4 - x) / (w * 3 / 4)) as u32);
+            }
+        }
+        const LEFT: isize = 128;
+        if left_side {
+            font::draw(s, LEFT - 10, 84, &prefs::clock_text(), 190, Weight::Light, ui::WHITE);
+            font::draw(s, LEFT, 330, &date_text(true), 26, Weight::Regular, ui::WHITE);
+        }
+        let about = ui::theme().caption;
+        let aw = font::width(about, 13, Weight::Regular) as isize;
+        font::draw_alpha(s, w as isize - aw - 28, h as isize - 40, about, 13, Weight::Regular, ui::WHITE, 200);
 
         // the account
-        let (ax, ay) = (w as isize / 2, h as isize * 62 / 100);
+        let (ax, ay) = lock_face(w, h);
         let scanning = crate::face::mode() == crate::face::Mode::Unlock;
-        if scanning && crate::face::draw(s, ax, ay - 30, 88) {
+        if scanning && crate::face::draw(s, ax, ay, 88) {
             // the camera picture with a light running around it
-            ui::ring(s, ax, ay - 30, 94, 4, 0, ui::accent(), Color::hex(0x5a5f6a));
+            ui::ring(s, ax, ay, 94, 4, 0, ui::accent(), Color::hex(0x5a5f6a));
             for i in 0..14u64 {
                 let a = (now % 1600) as f32 / 1600.0 * 2.0 * core::f32::consts::PI - i as f32 * 0.05;
-                s.disc(ax + (ui::sin(a) * 92.0) as isize, ay - 30 - (ui::cos(a) * 92.0) as isize, 3, ui::accent(), (255 - i * 16) as u8);
+                s.disc(ax + (ui::sin(a) * 92.0) as isize, ay - (ui::cos(a) * 92.0) as isize, 3, ui::accent(), (255 - i * 16) as u8);
             }
+        } else if left_side {
+            elements::tile(s, ax - 88, ay - 88, 176, &TABLE[0], elements::HOT, 255);
         } else {
-            s.disc(ax, ay, 58, ui::WHITE, 40);
-            s.disc(ax, ay, 54, ui::accent(), 255);
-            let fw = font::width("Fe", 40, Weight::Semibold) as isize;
-            font::draw(s, ax - fw / 2, ay - 27, "Fe", 40, Weight::Semibold, Color::hex(0x1a1208));
+            s.disc(ax, ay, 64, elements::HOT, 255);
+            font::centered(s, ax - 60, 120, ay - 30, "Fe", 54, Weight::Light, ui::WHITE);
         }
-        let name = "root";
-        let nw = font::width(name, 26, Weight::Semibold) as isize;
-        font::draw(s, ax - nw / 2, ay + 70, name, 26, Weight::Semibold, ui::WHITE);
+        // the name and the field: right of the picture, or centred under it
+        let field_w = if crate::security::has_password() { 320 } else { 180 };
+        let tx = if left_side { ax + 124 } else { ax - field_w / 2 };
+        let fy = if left_side { ay - 22 } else { ay + 150 };
+        if left_side {
+            font::draw(s, tx, ay - 84, "root", 30, Weight::Semibold, ui::WHITE);
+        } else {
+            font::centered(s, 0, w, ay + 98, "root", 26, Weight::Semibold, ui::WHITE);
+        }
 
-        let fy = ay + 124;
         if crate::security::has_password() {
             // password field; shakes after a wrong password
             let err = now < self.lock_error_until;
             let shake = if err { ((now / 30) % 4) as isize * 6 - 9 } else { 0 };
             let (fw, fh) = (320usize, 40usize);
-            let fx = (w as isize - fw as isize) / 2 + shake;
-            s.rrect(fx, fy, fw, fh, 6, Color::hex(0x000000), 110);
-            s.rrect_outline(fx, fy, fw, fh, 6, ui::WHITE, 60);
-            // the focused underline, like a text box that has the caret
-            s.fill_rect(fx + 6, fy + fh as isize - 2, fw - 12, 2, if err { palette::ERR } else { ui::accent() });
+            let fx = tx + shake;
+            s.rrect(fx, fy, fw, fh, 4, Color::hex(0x0c0d0f), 200);
+            s.rrect_outline(fx, fy, fw, fh, 4, if err { palette::ERR } else { ui::WHITE }, 150);
             let dots = self.lock_input.chars().count().min(24);
             if dots == 0 {
                 font::draw(s, fx + 14, fy + 10, "Password", 15, Weight::Regular, Color::hex(0xb8bcc6));
@@ -1497,263 +1567,226 @@ impl Desktop {
                 String::from("Press Enter to sign in")
             };
             let err = err || pause > 0;
-            let mw = font::width(&msg, 14, Weight::Regular) as isize;
-            font::draw(s, (w as isize - mw) / 2, fy + 56, &msg, 14, Weight::Regular, if err { Color::hex(0xff9b9b) } else { Color::hex(0xc9ccd4) });
+            let mx = if left_side { tx } else { ax - font::width(&msg, 14, Weight::Regular) as isize / 2 };
+            font::draw(s, mx, fy + 54, &msg, 14, Weight::Regular, if err { Color::hex(0xff9b9b) } else { Color::hex(0xc9ccd4) });
         } else {
             let (bw, bh) = (180usize, 40usize);
-            let bx = (w as isize - bw as isize) / 2;
+            let bx = tx;
             let mx = mouse::X.load(Ordering::Relaxed) as isize;
             let my = mouse::Y.load(Ordering::Relaxed) as isize;
             let hot = ui::inside(mx, my, bx, fy, bw, bh);
-            s.rrect(bx, fy, bw, bh, 6, ui::WHITE, if hot { 60 } else { 34 });
-            s.rrect_outline(bx, fy, bw, bh, 6, ui::WHITE, 70);
+            s.rrect(bx, fy, bw, bh, 4, ui::WHITE, if hot { 255 } else { 225 });
             let t = "Sign in";
             let tw = font::width(t, 15, Weight::Semibold) as isize;
-            font::draw(s, bx + (bw as isize - tw) / 2, fy + 10, t, 15, Weight::Semibold, ui::WHITE);
+            font::draw(s, bx + (bw as isize - tw) / 2, fy + 10, t, 15, Weight::Semibold, Color::hex(0x17181a));
         }
-        // bottom-right status, like other lock screens
-        let up = crate::net::UP.load(Ordering::Relaxed);
-        let st = if up { "Connected" } else { "No network" };
-        let sw = font::width(st, 13, Weight::Regular) as isize;
-        font::draw(s, w as isize - sw - 28, h as isize - 40, st, 13, Weight::Regular, Color::hex(0xd0d3da));
-        s.disc(w as isize - sw - 40, h as isize - 31, 4, if up { palette::OK } else { palette::ERR }, 255);
     }
 
-    /// Desktop widgets on the right: the time and live kernel stats.
-    /// Desktop shortcuts down the left edge, with a Windows-style hover and selection box.
-    fn draw_desk_icons(s: &mut Canvas, hover: Option<usize>, sel: Option<usize>) {
-        for (k, kind) in DESK.iter().enumerate() {
-            let (x, y) = desk_cell(k);
-            if sel == Some(k) {
-                s.rrect(x, y, DESK_W, DESK_H, 6, Color::hex(0x6aa6ff), 70);
-                s.rrect_outline(x, y, DESK_W, DESK_H, 6, Color::hex(0x8fbaff), 150);
-            } else if hover == Some(k) {
-                s.rrect(x, y, DESK_W, DESK_H, 6, ui::WHITE, 30);
+    /// The home screen: the periodic table, with the time or the search in the gap
+    /// that every periodic table has at the top.
+    fn draw_table(&mut self, hover: Option<usize>) {
+        let (x0, y0, size, step) = self.table_geometry();
+        let age = interrupts::ticks().saturating_sub(self.home_since);
+        let parts = elements::compound(&self.query);
+        let found = parts.clone().unwrap_or_else(|| elements::search(&self.query));
+        let hot = if parts.is_some() { found.len() } else { 1 };
+        let open = self.rail_apps();
+        let live = hover.map(|i| self.live_line(i));
+        let s = &mut self.bg;
+        for (i, e) in TABLE.iter().enumerate() {
+            let (x, y) = (x0 + e.col as isize * step, y0 + e.row as isize * step);
+            let running = matches!(e.act, Act::App(k) if open.contains(&k));
+            let base = if running { elements::HOT } else { e.group.color() };
+            if !self.query.is_empty() {
+                // what fits the search stays; the best one glows
+                match found.iter().position(|&f| f == i) {
+                    Some(n) if n < hot => elements::tile(s, x, y, size, e, elements::HOT, 255),
+                    Some(_) => elements::tile(s, x, y, size, e, base, 255),
+                    None => elements::tile(s, x, y, size, e, Color::hex(0x15171a), 110),
+                }
+                continue;
             }
-            ui::icon(s, x + (DESK_W as isize - 48) / 2, y + 8, 48, kind.icon());
-            let lines = font::wrap(kind.title(), 13, Weight::Regular, DESK_W - 8);
-            for (j, line) in lines.iter().take(2).enumerate() {
-                let lw = font::width(line, 13, Weight::Regular) as isize;
-                let lx = x + (DESK_W as isize - lw) / 2;
-                let ly = y + 60 + j as isize * 16;
-                // a soft dark shadow keeps the label readable on any wallpaper
-                font::draw_alpha(s, lx + 1, ly + 1, line, 13, Weight::Regular, Color::rgb(0, 0, 0), 200);
-                font::draw(s, lx, ly, line, 13, Weight::Regular, ui::WHITE);
+            // forging: tiles arrive in order, white-hot, and cool to their colour
+            let start = i as u64 * 9;
+            if age < start {
+                continue;
             }
+            let t = ((age - start) * 255 / 340).min(255) as u8;
+            let fill = Color::hex(0xffc27a).mix(elements::HOT, t.saturating_mul(2)).mix(base, t);
+            let fill = if hover == Some(i) { fill.mix(ui::WHITE, 45) } else { fill };
+            elements::tile(s, x, y, size, e, fill, 255);
         }
+
+        // the gap: columns 3 to 7, rows 1 to 3
+        let (gx, gw) = (x0 + 2 * step, (5 * step) as usize - (step as usize - size));
+        let mid = y0 + step * 3 / 2 - 4;
+        // text straight on a photograph gets a soft shadow to stay readable
+        let put = |s: &mut Canvas, y: isize, t: &str, px: u16, w: Weight, c: Color| {
+            let x = gx + (gw as isize - font::width(t, px, w) as isize) / 2;
+            for (dx, dy, a) in [(0, 2, 70), (1, 1, 90), (-1, 1, 60)] {
+                font::draw_alpha(s, x + dx, y + dy, t, px, w, Color::rgb(0, 0, 0), a);
+            }
+            font::draw(s, x, y, t, px, w, c);
+        };
+        if let (true, Some(i), Some(live)) = (self.query.is_empty(), hover, live) {
+            // the tile under the mouse, or the one picked with the arrows
+            let e = &TABLE[i];
+            let title = if let Act::App(k) = e.act { k.title() } else { e.name };
+            put(s, mid - 96, title, 54, Weight::Light, ui::WHITE);
+            put(s, mid - 8, elements::about(e), 18, Weight::Regular, ui::WHITE);
+            put(s, mid + 30, &live, 16, Weight::Regular, Color::hex(0xffb27a));
+            put(s, mid + 112, &alloc::format!("Type {} and press Enter", e.symbol.to_ascii_lowercase()), 14, Weight::Regular, ui::WHITE);
+        } else if self.query.is_empty() {
+            put(s, mid - 138, &prefs::clock_text(), if prefs::CLOCK_24.load(Ordering::Relaxed) { 124 } else { 96 }, Weight::Light, ui::WHITE);
+            put(s, mid + 26, &date_text(true), 20, Weight::Regular, ui::WHITE);
+            if prefs::HOME_WEATHER.load(Ordering::Relaxed) {
+                if let Some(wx) = crate::apps_daily::DESK_WEATHER.lock().as_ref() {
+                    let t = alloc::format!("{}\u{b0}  {} in {}", wx.temp, wx.words, wx.place);
+                    put(s, mid + 60, &t, 16, Weight::Regular, ui::WHITE);
+                }
+            }
+            put(s, mid + 104, "Type a symbol, a number or a name", 14, Weight::Regular, ui::WHITE);
+            put(s, mid + 126, "te+no opens two side by side", 14, Weight::Regular, ui::WHITE);
+        } else {
+            let px = if self.query.len() > 9 { 41 } else { 84 };
+            put(s, mid - 6 - px as isize, &self.query, px, Weight::Light, ui::WHITE);
+            let t = match found.first() {
+                Some(_) if hot > 1 => {
+                    let names: Vec<&str> = found.iter().take(3).map(|&i| TABLE[i].name).collect();
+                    alloc::format!("Enter opens {} side by side", names.join(" and "))
+                }
+                Some(&i) => alloc::format!("Enter opens {}", TABLE[i].name),
+                None => String::from("No element fits. Esc clears the search."),
+            };
+            put(s, mid + 40, &t, 18, Weight::Regular, ui::WHITE);
+        }
+
+        // what the colours mean, and the photograph's credit
+        let ly = y0 + 5 * step + 14;
+        let mut lx = x0;
+        for (g, name) in elements::GROUPS {
+            s.rrect(lx, ly + 2, 14, 14, 2, g.color(), 255);
+            font::draw_alpha(s, lx + 23, ly + 1, name, 14, Weight::Regular, Color::rgb(0, 0, 0), 150);
+            lx += 22 + font::draw(s, lx + 22, ly, name, 14, Weight::Regular, ui::WHITE) as isize + 26;
+        }
+        s.rrect(lx, ly + 2, 14, 14, 2, elements::HOT, 255);
+        font::draw_alpha(s, lx + 23, ly + 1, "Running", 14, Weight::Regular, Color::rgb(0, 0, 0), 150);
+        font::draw(s, lx + 22, ly, "Running", 14, Weight::Regular, ui::WHITE);
+        let about = ui::theme().caption;
+        let aw = font::width(about, 12, Weight::Regular) as isize;
+        let ax = self.w as isize - aw - 20;
+        font::draw_alpha(s, ax + 1, self.h as isize - 29, about, 12, Weight::Regular, Color::rgb(0, 0, 0), 160);
+        font::draw_alpha(s, ax, self.h as isize - 30, about, 12, Weight::Regular, ui::WHITE, 220);
     }
 
-    fn draw_widgets(sw: usize, s: &mut Canvas) {
-        let cw = 300usize;
-        let x = (sw - cw - 32) as isize;
-        let y = 28isize;
-        // the time, set large and light straight on the wallpaper
-        let (hh, mm, _) = time::rtc_time();
-        let clock = alloc::format!("{hh:02}:{mm:02}");
-        let tw = font::width(&clock, 84, Weight::Light) as isize;
-        font::draw(s, x + cw as isize - tw, y, &clock, 84, Weight::Light, ui::WHITE);
-        let date = date_text(true);
-        let dw = font::width(&date, 16, Weight::Regular) as isize;
-        font::draw(s, x + cw as isize - dw, y + 112, &date, 16, Weight::Regular, Color::hex(0xdfe2e8));
-
-        // system card
-        let y2 = y + 152;
-        let h2 = 176usize;
-        ui::glass(s, x, y2, cw, h2, 12);
-        font::draw(s, x + 20, y2 + 14, "System", 15, Weight::Semibold, ui::WHITE);
-        let up = alloc::format!("Up {}", uptime_text());
-        let uw = font::width(&up, 13, Weight::Regular) as isize;
-        font::draw(s, x + cw as isize - 20 - uw, y2 + 16, &up, 13, Weight::Regular, ui::MUTED);
-        let busy = task::with(|t| cpu_busy_permille(t)) / 10;
-        let st = memory::stats();
-        let ram = st.used_frames * 100 / st.usable_frames.max(1);
-        let procs = task::with(|t| t.tasks.len());
-        let track = Color::hex(0x343844);
-        for (i, (label, pct, col)) in [("CPU", busy as usize, ui::accent()), ("Memory", ram, Color::hex(0x8ab4f8))].iter().enumerate() {
-            let cx = x + 58 + i as isize * 92;
-            ui::ring(s, cx, y2 + 92, 32, 6, *pct, *col, track);
-            let p = alloc::format!("{pct}%");
-            let pw = font::width(&p, 16, Weight::Semibold) as isize;
-            font::draw(s, cx - pw / 2, y2 + 80, &p, 16, Weight::Semibold, ui::WHITE);
-            let lw = font::width(label, 13, Weight::Regular) as isize;
-            font::draw(s, cx - lw / 2, y2 + 136, label, 13, Weight::Regular, ui::MUTED);
-        }
-        let threats = THREATS.load(Ordering::Relaxed);
-        let rx = x + 210;
-        font::draw(s, rx, y2 + 54, &alloc::format!("{procs}"), 24, Weight::Semibold, ui::WHITE);
-        font::draw(s, rx, y2 + 84, "processes", 13, Weight::Regular, ui::MUTED);
-        let tcol = if threats > 0 { Color::hex(0xf28b82) } else { Color::hex(0x81c995) };
-        font::draw(s, rx, y2 + 106, &alloc::format!("{threats}"), 24, Weight::Semibold, tcol);
-        font::draw(s, rx, y2 + 136, "threats", 13, Weight::Regular, ui::MUTED);
-
-        // weather card, once the first forecast has arrived
-        if let Some(wx) = crate::apps_daily::DESK_WEATHER.lock().as_ref() {
-            let y3 = y2 + h2 as isize + 14;
-            ui::glass(s, x, y3, cw, 112, 12);
-            ui::icon(s, x + 16, y3 + 18, 76, wx.icon);
-            let t = alloc::format!("{}\u{b0}", wx.temp);
-            font::draw(s, x + 106, y3 + 14, &t, 40, Weight::Light, ui::WHITE);
-            let hl = alloc::format!("H {}\u{b0}  L {}\u{b0}", wx.high, wx.low);
-            let hw = font::width(&hl, 13, Weight::Regular) as isize;
-            font::draw(s, x + cw as isize - 20 - hw, y3 + 30, &hl, 13, Weight::Regular, ui::MUTED);
-            font::draw(s, x + 106, y3 + 66, wx.words, 14, Weight::Semibold, ui::WHITE);
-            let place = font::fit(&wx.place, 13, Weight::Regular, cw - 126);
-            font::draw(s, x + 106, y3 + 86, &place, 13, Weight::Regular, ui::MUTED);
-        }
-    }
-
-    /// The taskbar: start button and apps in the middle, system status on the sides.
-    fn draw_dock(&mut self) {
-        ui::begin_light(&self.screen);
-        self.draw_dock_inner();
-        let (dx, dy, dw, dh) = self.dock_rect();
-        ui::end_light(&mut self.screen, dx, dy, dw, dh, 0, None);
-    }
-
-    fn draw_dock_inner(&mut self) {
-        let (dx, dy, dw, dh) = self.dock_rect();
+    /// The rail on the left: home, the open windows, status and time.
+    fn draw_rail(&mut self, home: bool) {
         let mx = mouse::X.load(Ordering::Relaxed) as isize;
         let my = mouse::Y.load(Ordering::Relaxed) as isize;
-        let hover = if self.launcher_open { None } else { self.dock_hit(mx, my) };
-        let focused = self.focused();
-        let slots = self.dock_slots();
-        let xs: Vec<isize> = (0..slots).map(|i| self.dock_slot_x(i)).collect();
-        let apps = self.dock_apps();
-        let running: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && !w.minimized)).collect();
-        let open: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
-        let launcher = self.launcher_open;
-        let quick_open = self.quick;
+        let hover = if mx < RAIL_W as isize { self.rail_hit(mx, my) } else { None };
+        let on_status = self.quick || self.rail_status(mx, my);
+        let on_time = mx < RAIL_W as isize && my >= self.h as isize - RAIL_TIME;
+        let apps = self.rail_apps();
+        let focused = if home { None } else { self.focused() };
+        let hidden: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k && w.minimized)).collect();
+        let h = self.h as isize;
+        let light = ui::light();
+        let ink = if light { Color::hex(0x24272b) } else { ui::WHITE };
         let s = &mut self.screen;
-        // bar: acrylic-like tint over the wallpaper and a hairline on top
-        s.blend_rect(dx, dy, dw, dh, Color::hex(0x16181d), 222);
-        s.blend_rect(dx, dy, dw, 1, ui::WHITE, 22);
-
-        if slots > PINNED.len() + 1 {
-            let gx = xs[PINNED.len() + 1] - DOCK_GAP / 2 - 3;
-            s.blend_rect(gx, dy + 18, 1, dh - 36, ui::WHITE, 40);
+        ui::frost(s, 0, 0, RAIL_W, h as usize, 0, Color::hex(if light { 0xe9ebee } else { 0x121315 }), 205);
+        if hover.is_some() || on_status || on_time {
+            ui::HAND.store(true, Ordering::Relaxed);
         }
-        for i in 0..slots {
-            let sx = xs[i];
-            let hot = hover == Some(i);
-            let active = (i == 0 && launcher) || (i > 0 && focused == Some(apps[i - 1]) && running[i - 1]);
-            if hot || active {
-                s.rrect(sx, dy + 4, SLOT, SLOT, 6, ui::WHITE, if active { 26 } else { 16 });
-            }
-            let pad = (SLOT - ICON) as isize / 2;
-            if i == 0 {
-                ui::icon(s, sx + pad, dy + 4 + pad, ICON, Icon::About); // the Fe mark is the start button
+        let x = (RAIL_W - SLOT) as isize / 2;
+        for i in 0..=apps.len() {
+            let y = Self::rail_slot(i);
+            let (e, mut fill) = if i == 0 {
+                (&TABLE[0], elements::HOT)
             } else {
-                ui::icon(s, sx + pad, dy + 4 + pad, ICON, apps[i - 1].icon());
+                let e = elements::of(apps[i - 1]);
+                (e, if focused == Some(apps[i - 1]) { elements::HOT } else { e.group.color() })
+            };
+            if i > 0 && hidden[i - 1] {
+                fill = fill.mix(Color::hex(if light { 0xe9ebee } else { 0x121315 }), 140);
             }
-            if i > 0 && open[i - 1] {
-                // a short pill under open apps; longer and in the accent colour when focused
-                let is_focus = focused == Some(apps[i - 1]) && running[i - 1];
-                let pw = if is_focus { 16 } else { 6 };
-                let col = if is_focus { ui::accent() } else { Color::hex(0x9aa0aa) };
-                s.rrect(sx + (SLOT as isize - pw) / 2, dy + dh as isize - 6, pw as usize, 3, 1, col, 255);
+            if hover == Some(i) {
+                fill = fill.mix(ui::WHITE, 45);
             }
+            elements::icon(s, x, y, SLOT, e.symbol, fill);
         }
 
-        // the search box, Windows 11 style
-        {
-            let qx = xs[0] + SLOT as isize + 4;
-            let qy = dy + (dh as isize - 40) / 2 - 2;
-            let hot = ui::inside(mx, my, qx, qy, SEARCH_W, 40) && !launcher;
-            s.rrect(qx, qy, SEARCH_W, 40, 20, Color::hex(if hot { 0x3a3d45 } else { 0x2b2e35 }), 255);
-            s.rrect_outline(qx, qy, SEARCH_W, 40, 20, ui::WHITE, 26);
-            let (gx, gy) = (qx + 22, qy + 18);
-            s.disc(gx, gy, 7, ui::TEXT, 255);
-            s.disc(gx, gy, 5, Color::hex(if hot { 0x3a3d45 } else { 0x2b2e35 }), 255);
-            s.stroke(gx + 5, gy + 5, gx + 9, gy + 9, 2, ui::TEXT);
-            font::draw(s, qx + 42, qy + 10, "Search", 15, Weight::Regular, ui::MUTED);
+        // network, sound and firewall
+        let sy = h - RAIL_TIME - RAIL_STATUS;
+        if on_status {
+            s.rrect(8, sy, RAIL_W - 16, RAIL_STATUS as usize - 4, 4, ink, 30);
         }
-
-        // left: CPU and memory as two small meters
-        let busy = task::with(|t| cpu_busy_permille(t)) / 10;
-        let st = memory::stats();
-        let ram = st.used_frames * 100 / st.usable_frames.max(1);
-        let ty = dy + (dh as isize - 36) / 2;
-        for (row, (name, pct)) in [("CPU", busy as usize), ("Memory", ram as usize)].into_iter().enumerate() {
-            let y = ty + row as isize * 19;
-            font::draw(s, 20, y, name, 12, Weight::Regular, ui::MUTED);
-            let (bx, bw) = (82isize, 88usize);
-            s.rrect(bx, y + 6, bw, 5, 2, ui::WHITE, 30);
-            let fill = (bw * pct.min(100) / 100).max(5);
-            let col = if pct >= 85 { Color::hex(0xf28b82) } else if row == 0 { ui::accent() } else { Color::hex(0x8ab4f8) };
-            s.rrect(bx, y + 6, fill, 5, 2, col, 255);
-            font::draw(s, bx + bw as isize + 10, y, &alloc::format!("{pct}%"), 12, Weight::Semibold, ui::WHITE);
-        }
-
-        // right: network, firewall, clock
-        let (hh, mm, _) = time::rtc_time();
-        let clock = alloc::format!("{hh:02}:{mm:02}");
-        let date = date_text(false);
-        let right = dw as isize - 18;
-        let cwid = font::width(&clock, 13, Weight::Regular).max(font::width(&date, 12, Weight::Regular)) as isize;
-        font::draw(s, right - font::width(&clock, 13, Weight::Regular) as isize, ty, &clock, 13, Weight::Regular, ui::WHITE);
-        font::draw(s, right - font::width(&date, 12, Weight::Regular) as isize, ty + 18, &date, 12, Weight::Regular, ui::MUTED);
-        if ui::inside(mx, my, dw as isize - CLOCK_W, dy, CLOCK_W as usize, dh) {
-            s.rrect(dw as isize - CLOCK_W + 2, dy + 5, CLOCK_W as usize - 6, dh - 12, 6, ui::WHITE, 18);
-        }
-        let qx = dw as isize - CLOCK_W - QUICK_W;
-        if quick_open || ui::inside(mx, my, qx, dy, QUICK_W as usize, dh) {
-            s.rrect(qx + 2, dy + 5, QUICK_W as usize - 4, dh - 12, 6, ui::WHITE, if quick_open { 26 } else { 18 });
-        }
-        let mut rx = right - cwid - 26;
-        // firewall shield
-        let fw_on = crate::security::FIREWALL.lock().enabled;
-        let sc = if fw_on { Color::hex(0x81c995) } else { Color::hex(0xf28b82) };
-        let cy = dy + dh as isize / 2;
-        for k in 0..14isize {
-            let half = if k < 8 { 7 - k / 4 } else { (14 - k) * 7 / 6 };
-            s.fill_rect(rx - half, cy - 7 + k, (2 * half).max(1) as usize, 1, sc);
-        }
-        rx -= 30;
-        // network: signal bars
         let up = crate::net::UP.load(Ordering::Relaxed);
-        for b in 0..4isize {
-            let bh = 4 + b * 3;
-            let col = if up { ui::WHITE } else { Color::hex(0x5f6368) };
-            s.fill_rect(rx - 8 + b * 5, cy + 7 - bh, 3, bh as usize, col);
-        }
+        let muted = crate::sound::MUTED.load(Ordering::Relaxed);
+        let guarded = crate::security::FIREWALL.lock().enabled;
+        let bad = Color::hex(if light { 0xb3261e } else { 0xf0877b });
+        let gx = (RAIL_W as isize - 20) / 2;
+        ui::glyph(s, gx, sy + 10, if up { Glyph::Wifi } else { Glyph::WifiOff }, if up { ink } else { bad });
+        ui::glyph(s, gx, sy + 44, if muted { Glyph::Mute } else { Glyph::Speaker }, ink);
+        ui::glyph(s, gx, sy + 78, if guarded { Glyph::Shield } else { Glyph::ShieldOff }, if guarded { ink } else { bad });
 
-        // tooltip above the hovered icon
-        if let Some(hv) = hover {
-            let label = if hv == 0 { "Start" } else { apps[hv - 1].title() };
-            let tw = font::width(label, 13, Weight::Regular) + 22;
-            let tx = xs[hv] + SLOT as isize / 2 - tw as isize / 2;
-            let tty = dy - 40;
-            flyout(s, tx, tty, tw, 30, 6);
-            font::draw(s, tx + 11, tty + 6, label, 13, Weight::Regular, ui::TEXT);
+        // the time, hours over minutes
+        if on_time {
+            s.rrect(8, h - RAIL_TIME + 2, RAIL_W - 16, RAIL_TIME as usize - 10, 4, ink, 30);
+        }
+        let clock = prefs::clock_text();
+        let (hh, rest) = clock.split_once(':').unwrap_or((&clock, ""));
+        font::centered(s, 0, RAIL_W, h - RAIL_TIME + 8, hh, 24, Weight::Semibold, ink);
+        font::centered(s, 0, RAIL_W, h - RAIL_TIME + 35, rest.get(..2).unwrap_or(""), 24, Weight::Regular, ink);
+        font::centered(s, 0, RAIL_W, h - 32, date_text(false).get(4..).unwrap_or(""), 12, Weight::Regular, ink);
+
+        // the name of the tile under the mouse
+        if let Some(i) = hover {
+            let label = if i == 0 { "Home" } else { apps[i - 1].title() };
+            let tw = font::width(label, 14, Weight::Regular) + 24;
+            let y = Self::rail_slot(i) + 6;
+            flyout(s, RAIL_W as isize + 8, y, tw, 32);
+            font::draw(s, RAIL_W as isize + 20, y + 7, label, 14, Weight::Regular, ui::TEXT);
         }
     }
 
     fn quick_origin(&self) -> (isize, isize) {
-        ((self.w - QUICK_PW - 12) as isize, (self.h - TASKBAR_H - QUICK_PH - 12) as isize)
+        let right = (self.w - QUICK_PW - 12) as isize;
+        let (_, top, bottom) = views::insets();
+        match view() {
+            View::Ferrum => ((RAIL_W + 10) as isize, (self.h - QUICK_PH - 10) as isize),
+            View::Windows => (right, (self.h - bottom - QUICK_PH - 10) as isize),
+            View::Mac => (right, top as isize + 8),
+        }
     }
 
-    /// The tiles: (label, on?) in a 3 x 2 grid.
-    fn quick_tiles(&self) -> [(&'static str, &'static str, bool); 8] {
-        let fw = crate::security::FIREWALL.lock().enabled;
+    /// The tiles: (symbol, label, on).
+    fn quick_tiles(&self) -> [(Glyph, &'static str, bool); 9] {
+        let on = |a: &AtomicBool| a.load(Ordering::Relaxed);
         [
-            ("Network", if crate::net::UP.load(Ordering::Relaxed) { "Connected" } else { "Off" }, crate::net::UP.load(Ordering::Relaxed)),
-            ("Firewall", if fw { "On" } else { "Off" }, fw),
-            ("Night light", if NIGHT_LIGHT.load(Ordering::Relaxed) { "On" } else { "Off" }, NIGHT_LIGHT.load(Ordering::Relaxed)),
-            ("Do not disturb", if DO_NOT_DISTURB.load(Ordering::Relaxed) { "On" } else { "Off" }, DO_NOT_DISTURB.load(Ordering::Relaxed)),
-            ("Sound", if crate::sound::MUTED.load(Ordering::Relaxed) { "Muted" } else { "On" }, !crate::sound::MUTED.load(Ordering::Relaxed)),
-            ("Light mode", if ui::light() { "On" } else { "Off" }, ui::light()),
-            ("Next background", "", false),
-            ("Screenshot", "Saved to Files", false),
+            (Glyph::Wifi, "Network", on(&crate::net::UP)),
+            (Glyph::Shield, "Firewall", crate::security::FIREWALL.lock().enabled),
+            (Glyph::Speaker, "Sound", !on(&crate::sound::MUTED)),
+            (Glyph::Theme, "Light mode", ui::light()),
+            (Glyph::Moon, "Night light", on(&NIGHT_LIGHT)),
+            (Glyph::Quiet, "Quiet", on(&DO_NOT_DISTURB)),
+            (Glyph::Image, "Background", false),
+            (Glyph::Camera, "Screenshot", false),
+            (Glyph::Eye, "X-Ray", on(&XRAY)),
         ]
     }
 
     fn quick_tile_rect(i: usize) -> (isize, isize, usize, usize) {
-        let (tw, th) = (108usize, 72usize);
-        (16 + (i % 3) as isize * (tw as isize + 10), 16 + (i / 3) as isize * (th as isize + 10), tw, th)
+        let (tw, th) = (108usize, 68usize);
+        (16 + (i % 3) as isize * (tw as isize + 8), 16 + (i / 3) as isize * (th as isize + 8), tw, th)
+    }
+
+    /// Lock, Restart and Shut down, along the bottom of the panel.
+    fn quick_power_rect(i: usize) -> (isize, isize, usize, usize) {
+        (16 + i as isize * 116, QUICK_PH as isize - 52, 108, 36)
     }
 
     fn quick_click(&mut self, x: isize, y: isize) {
-        for i in 0..8 {
+        for i in 0..9 {
             let (tx, ty, tw, th) = Self::quick_tile_rect(i);
             if ui::inside(x, y, tx, ty, tw, th) {
                 match i {
@@ -1763,17 +1796,20 @@ impl Desktop {
                         f.enabled = !f.enabled;
                     }
                     2 => {
-                        NIGHT_LIGHT.fetch_xor(true, Ordering::Relaxed);
-                    }
-                    3 => {
-                        DO_NOT_DISTURB.fetch_xor(true, Ordering::Relaxed);
-                    }
-                    4 => {
                         crate::sound::MUTED.fetch_xor(true, Ordering::Relaxed);
                     }
-                    5 => {
+                    3 => {
                         ui::LIGHT.fetch_xor(true, Ordering::Relaxed);
-                        self.bg_key = u64::MAX;
+                    }
+                    4 => {
+                        NIGHT_LIGHT.fetch_xor(true, Ordering::Relaxed);
+                    }
+                    5 => {
+                        DO_NOT_DISTURB.fetch_xor(true, Ordering::Relaxed);
+                    }
+                    8 => {
+                        self.quick = false;
+                        toggle_xray();
                     }
                     6 => ui::set_theme((ui::theme_index() + 1) % ui::THEMES.len()),
                     _ => {
@@ -1790,11 +1826,25 @@ impl Desktop {
                 return;
             }
         }
-        // brightness slider
-        let (sx, sw) = (60isize, QUICK_PW - 92);
-        if y >= 268 && y < 308 {
-            let pct = ((x - sx).clamp(0, sw as isize) as usize * 100 / sw).max(30);
-            BRIGHTNESS.store(pct as u8, Ordering::Relaxed);
+        for i in 0..3 {
+            let (bx, by, bw, bh) = Self::quick_power_rect(i);
+            if ui::inside(x, y, bx, by, bw, bh) {
+                self.quick = false;
+                match i {
+                    0 => self.lock(),
+                    _ => request_power(i == 1),
+                }
+                return;
+            }
+        }
+        // brightness and music volume
+        let (sx, sw) = (56isize, QUICK_PW - 84);
+        let pct = (x - sx).clamp(0, sw as isize) as usize * 100 / sw;
+        if (246..286).contains(&y) {
+            BRIGHTNESS.store(pct.max(30) as u8, Ordering::Relaxed);
+            self.acted = true;
+        } else if (286..326).contains(&y) {
+            crate::ac97::PLAYER.lock().volume = pct as u32;
             self.acted = true;
         }
     }
@@ -1803,46 +1853,41 @@ impl Desktop {
         ui::begin_light(&self.screen);
         self.draw_quick_inner();
         let (px, py) = self.quick_origin();
-        ui::end_light(&mut self.screen, px, py, QUICK_PW, QUICK_PH, 14, None);
+        ui::end_light(&mut self.screen, px, py, QUICK_PW, QUICK_PH, win_r(), None);
     }
 
     fn draw_quick_inner(&mut self) {
         let (px, py) = self.quick_origin();
         let tiles = self.quick_tiles();
+        let mx = mouse::X.load(Ordering::Relaxed) as isize;
+        let my = mouse::Y.load(Ordering::Relaxed) as isize;
         let s = &mut self.screen;
-        s.shadow(px, py + 8, QUICK_PW, QUICK_PH, 14, 22, 130);
-        flyout(s, px, py, QUICK_PW, QUICK_PH, 14);
-        for (i, (label, state, on)) in tiles.iter().enumerate() {
+        flyout(s, px, py, QUICK_PW, QUICK_PH);
+        for (i, (symbol, label, on)) in tiles.iter().enumerate() {
             let (tx, ty, tw, th) = Self::quick_tile_rect(i);
             let (x, y) = (px + tx, py + ty);
-            let hot = ui::hovered(x, y, tw, th);
-            if *on {
-                s.rrect(x, y, tw, th, 10, ui::accent(), 255);
-            } else {
-                s.rrect(x, y, tw, th, 10, ui::WHITE, if hot { 34 } else { 20 });
-            }
-            let ink = if *on { Color::hex(0x1a1208) } else { ui::TEXT };
-            font::draw(s, x + 12, y + 14, label, 13, Weight::Semibold, ink);
-            if !state.is_empty() {
-                font::draw(s, x + 12, y + 38, state, 12, Weight::Regular, if *on { Color::hex(0x3a2810) } else { ui::MUTED });
-            }
+            let hot = ui::inside(mx, my, x, y, tw, th);
+            let fill = if *on { ui::accent() } else { Color::hex(0x34373d) };
+            s.rrect(x, y, tw, th, 4, if hot { fill.mix(ui::WHITE, 24) } else { fill }, 255);
+            let ink = if *on { Color::hex(0x17120c) } else { ui::TEXT };
+            ui::glyph(s, x + 11, y + 11, *symbol, ink);
+            font::draw(s, x + 12, y + th as isize - 26, label, 13, Weight::Regular, ink);
         }
-        // brightness
         let b = BRIGHTNESS.load(Ordering::Relaxed) as usize;
-        let (sx, sy, sw) = (px + 60, py + 288, QUICK_PW - 92);
-        // a small sun
-        s.disc(px + 32, sy, 6, ui::TEXT, 255);
-        for k in 0..8 {
-            let a = k as f32 * core::f32::consts::FRAC_PI_4;
-            let (dx, dy) = ((ui::cos(a) * 10.0) as isize, (ui::sin(a) * 10.0) as isize);
-            s.disc(px + 32 + dx, sy + dy, 1, ui::TEXT, 255);
+        let v = crate::ac97::PLAYER.lock().volume as usize;
+        ui::glyph(s, px + 18, py + 256, Glyph::Bright, ui::TEXT);
+        ui::slider(s, px + 56, py + 266, QUICK_PW - 84, b);
+        ui::glyph(s, px + 18, py + 296, Glyph::Speaker, ui::TEXT);
+        ui::slider(s, px + 56, py + 306, QUICK_PW - 84, v);
+        for (i, (symbol, label)) in [(Glyph::Lock, "Lock"), (Glyph::Restart, "Restart"), (Glyph::Power, "Shut down")].into_iter().enumerate() {
+            let (bx, by, bw, bh) = Self::quick_power_rect(i);
+            let (x, y) = (px + bx, py + by);
+            if ui::inside(mx, my, x, y, bw, bh) {
+                s.rrect(x, y, bw, bh, 4, Color::hex(0x34373d), 255);
+            }
+            ui::glyph(s, x + 8, y + 8, symbol, ui::TEXT);
+            font::draw(s, x + 35, y + 9, label, 13, Weight::Regular, ui::TEXT);
         }
-        s.rrect(sx, sy - 2, sw, 4, 2, ui::WHITE, 40);
-        let fill = sw * b / 100;
-        s.rrect(sx, sy - 2, fill, 4, 2, ui::accent(), 255);
-        s.disc(sx + fill as isize, sy, 9, ui::WHITE, 255);
-        s.disc(sx + fill as isize, sy, 5, ui::accent(), 255);
-        font::draw(s, px + 16, py + QUICK_PH as isize - 30, &alloc::format!("Brightness {b}%"), 12, Weight::Regular, ui::MUTED);
     }
 
     /// The Alt+Tab panel: one tile per window, newest first, the picked one outlined.
@@ -1855,93 +1900,19 @@ impl Desktop {
         let w = per_row * tw + (per_row + 1) * gap;
         let h = rows * th + (rows + 1) * gap;
         let x = (self.w as isize - w as isize) / 2;
-        let y = (self.h as isize - TASKBAR_H as isize - h as isize) / 2;
+        let y = (self.h as isize - h as isize) / 2;
         let s = &mut self.screen;
-        s.shadow(x, y + 8, w, h, 16, 24, 140);
-        flyout(s, x, y, w, h, 16);
+        flyout(s, x, y, w, h);
         for (i, (kind, min)) in items.iter().enumerate() {
             let tx = x + (gap + (i % 8) * (tw + gap)) as isize;
             let ty = y + (gap + (i / 8) * (th + gap)) as isize;
             if i == pick {
-                s.rrect(tx, ty, tw, th, 10, ui::WHITE, 30);
-                s.rrect_outline(tx, ty, tw, th, 10, ui::accent(), 255);
-                s.rrect_outline(tx + 1, ty + 1, tw - 2, th - 2, 9, ui::accent(), 255);
+                s.rrect(tx, ty, tw, th, 4, Color::hex(0x3d4148), 255);
             }
             ui::icon(s, tx + (tw as isize - 56) / 2, ty + 18, 56, kind.icon());
             let name = font::fit(kind.title(), 14, Weight::Regular, tw - 16);
             let nw = font::width(&name, 14, Weight::Regular) as isize;
             font::draw(s, tx + (tw as isize - nw) / 2, ty + 86, &name, 14, Weight::Regular, if *min { ui::MUTED } else { ui::TEXT });
-        }
-    }
-
-    fn draw_launcher(&mut self) {
-        ui::begin_light(&self.screen);
-        self.draw_launcher_inner();
-        let (lx, ly) = self.launcher_origin();
-        ui::end_light(&mut self.screen, lx, ly, LAUNCH_W, LAUNCH_H, 12, None);
-    }
-
-    fn draw_launcher_inner(&mut self) {
-        let (x, y) = self.launcher_origin();
-        let mx = mouse::X.load(Ordering::Relaxed) as isize;
-        let my = mouse::Y.load(Ordering::Relaxed) as isize;
-        let s = &mut self.screen;
-        flyout(s, x, y, LAUNCH_W, LAUNCH_H, 12);
-
-        // search field
-        let (sx, sy, sw) = (x + 28, y + 26, LAUNCH_W - 56);
-        s.rrect(sx, sy, sw, 40, 20, Color::hex(0x101216), 255);
-        s.fill_rect(sx + 18, sy + 38, sw - 36, 2, ui::accent());
-        s.disc(sx + 24, sy + 18, 6, ui::MUTED, 255);
-        s.disc(sx + 24, sy + 18, 4, Color::hex(0x101216), 255);
-        s.stroke(sx + 28, sy + 22, sx + 32, sy + 26, 2, ui::MUTED);
-        if self.query.is_empty() {
-            font::draw(s, sx + 44, sy + 10, "Type to search apps", 15, Weight::Regular, Color::hex(0x8b919c));
-        } else {
-            let end = font::draw(s, sx + 44, sy + 10, &self.query, 15, Weight::Regular, ui::WHITE);
-            s.fill_rect(sx + 45 + end as isize, sy + 11, 1, 19, ui::WHITE);
-        }
-        let heading = if self.query.is_empty() { "All apps" } else { "Best matches" };
-        font::draw(s, x + 40, y + 88, heading, 15, Weight::Semibold, ui::WHITE);
-
-        let apps = {
-            let q = self.query.to_ascii_lowercase();
-            AppKind::ALL.iter().copied().filter(|k| q.is_empty() || k.title().to_ascii_lowercase().contains(&q)).collect::<Vec<_>>()
-        };
-        if apps.is_empty() {
-            font::draw(s, x + 40, y + 130, "No apps match your search", 14, Weight::Regular, ui::MUTED);
-        }
-        for (i, kind) in apps.iter().enumerate() {
-            let (ix, iy) = launcher_cell(x, y, i);
-            let hot = ui::inside(mx, my, ix, iy, CELL_W, CELL_H);
-            if hot {
-                ui::HAND.store(true, Ordering::Relaxed);
-                s.rrect(ix, iy, CELL_W, CELL_H, 8, ui::WHITE, 18);
-            }
-            if i == 0 && !self.query.is_empty() {
-                s.rrect_outline(ix, iy, CELL_W, CELL_H, 8, ui::accent(), 220);
-            }
-            ui::icon(s, ix + (CELL_W as isize - 56) / 2, iy + 12, 56, kind.icon());
-            let t = font::fit(kind.title(), 13, Weight::Regular, CELL_W - 8);
-            let tw = font::width(&t, 13, Weight::Regular) as isize;
-            font::draw(s, ix + (CELL_W as isize - tw) / 2, iy + 78, &t, 13, Weight::Regular, ui::TEXT);
-        }
-
-        // footer: the account and power actions
-        let fy = y + LAUNCH_H as isize - FOOT_H as isize;
-        s.fill_rect(x + 1, fy, LAUNCH_W - 2, 1, ui::HAIRLINE);
-        s.disc(x + 52, fy + 33, 16, ui::accent(), 255);
-        font::draw(s, x + 44, fy + 24, "Fe", 13, Weight::Semibold, Color::hex(0x1a1208));
-        font::draw(s, x + 78, fy + 23, "root", 14, Weight::Semibold, ui::WHITE);
-        for (i, (label, _)) in POWER.iter().enumerate() {
-            let (bx, by, bw, bh) = power_button(x, y, i);
-            let hot = ui::inside(mx, my, bx, by, bw, bh);
-            if hot {
-                ui::HAND.store(true, Ordering::Relaxed);
-                s.rrect(bx, by, bw, bh, 6, ui::WHITE, 22);
-            }
-            let tw = font::width(label, 13, Weight::Regular) as isize;
-            font::draw(s, bx + (bw as isize - tw) / 2, by + 8, label, 13, Weight::Regular, if hot { ui::WHITE } else { ui::TEXT });
         }
     }
 
@@ -1957,48 +1928,33 @@ impl Desktop {
             let slide = (inv * inv * inv * (tw as isize + 40)) / (300 * 300 * 300);
             let x = (self.w - tw - 16) as isize + slide;
             // newest at the bottom, just above the taskbar
-            let y = (self.h - TASKBAR_H) as isize - 16 - ((n - i) * (th + 10)) as isize + 10;
+            let y = match view() {
+                View::Mac => 44 + (i * (th + 10)) as isize,
+                v => self.h as isize - 6 - ((n - i) * (th + 10)) as isize - if v == View::Windows { 68 } else { 0 },
+            };
             let s = &mut self.screen;
-            flyout(s, x, y, tw, th, 10);
-            let (edge, label) = if t.alarm { (Color::hex(0xf28b82), "Kernel shield") } else { (ui::accent(), "Ferrum") };
-            s.rrect(x + 1, y + 12, 3, th - 24, 1, edge, 255);
-            // app line, then the title and the message
-            s.disc(x + 26, y + 22, 7, edge, 255);
-            font::draw(s, x + 40, y + 13, label, 12, Weight::Regular, ui::MUTED);
+            flyout(s, x, y, tw, th);
+            // iron for news, red for something the kernel stopped
+            let fill = if t.alarm { Color::hex(0xb3261e) } else { elements::HOT };
+            elements::icon(s, x + 16, y + 20, 56, if t.alarm { "!" } else { "Fe" }, fill);
             let age = now.saturating_sub(t.born);
             let title_c = if t.alarm && age < 600 && (age / 150) % 2 == 0 { Color::hex(0xffb4ab) } else { ui::WHITE };
-            let title = font::fit(&t.title, 15, Weight::Semibold, tw - 40);
-            font::draw(s, x + 20, y + 36, &title, 15, Weight::Semibold, title_c);
-            for (l, line) in font::wrap(&t.detail, 13, Weight::Regular, tw - 40).iter().take(2).enumerate() {
-                font::draw(s, x + 20, y + 58 + l as isize * 17, line, 13, Weight::Regular, Color::hex(0xd5d8de));
+            let title = font::fit(&t.title, 15, Weight::Semibold, tw - 104);
+            font::draw(s, x + 88, y + 18, &title, 15, Weight::Semibold, title_c);
+            for (l, line) in font::wrap(&t.detail, 13, Weight::Regular, tw - 104).iter().take(2).enumerate() {
+                font::draw(s, x + 88, y + 43 + l as isize * 18, line, 13, Weight::Regular, Color::hex(0xd5d8de));
             }
             if ui::light() {
-                s.relight_rounded(x, y, tw, th, 10, None);
+                s.relight_rounded(x, y, tw, th, win_r(), None);
             }
         }
     }
 }
 
-/// A floating panel (menus, start, tooltips, notifications): soft shadow,
-/// near-opaque dark surface and a hairline rim.
-fn flyout(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
-    s.shadow(x, y + 4, w, h, r, 20, 120);
-    s.rrect(x, y, w, h, r, ui::FLYOUT, 255);
-    s.rrect_outline(x, y, w, h, r, ui::WHITE, 26);
-}
-
-fn launcher_cell(x: isize, y: isize, i: usize) -> (isize, isize) {
-    let col = (i % LAUNCH_COLS) as isize;
-    let row = (i / LAUNCH_COLS) as isize;
-    let grid_w = LAUNCH_COLS * CELL_W;
-    (x + (LAUNCH_W - grid_w) as isize / 2 + col * CELL_W as isize, y + 118 + row * (CELL_H as isize + 8))
-}
-
-fn power_button(x: isize, y: isize, i: usize) -> (isize, isize, usize, usize) {
-    let bw = 84usize;
-    let fy = y + LAUNCH_H as isize - FOOT_H as isize;
-    let right = x + LAUNCH_W as isize - 20;
-    (right - ((POWER.len() - i) * (bw + 6)) as isize, fy + 16, bw, 34)
+/// A floating panel (menus, Quick settings, names, notifications).
+fn flyout(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize) {
+    s.shadow(x, y + 2, w, h, win_r(), 22, 170);
+    ui::frost(s, x, y, w, h, win_r(), ui::FLYOUT, 225);
 }
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -2070,38 +2026,44 @@ pub fn wrap(text: &str, max: usize) -> Vec<String> {
 }
 
 fn draw_window(s: &mut Canvas, w: &Window, focused: bool) {
+    if view() != View::Ferrum {
+        return views::draw_frame(s, w, focused);
+    }
     let (x, y, ww, wh) = (w.x, w.y, w.w(), w.h());
     let maxed = w.restore.is_some();
-    let r = if maxed { 0 } else { WIN_R };
+    let r = if maxed { 0 } else { win_r() };
+    let light = ui::light();
+    let tab = w.tab_w();
+    let top = y + TITLE_H as isize;
     if !maxed {
-        s.shadow(x, y + 6, ww, wh, WIN_R, if focused { 30 } else { 18 }, if focused { 160 } else { 90 });
+        let (spread, strength) = if focused { (36, 200) } else { (22, 130) };
+        s.shadow(x, top, ww, wh - TITLE_H, r, spread, strength);
+        s.shadow(x, y, tab, TITLE_H, r, 14, 110);
     }
-    // title bar in the window's own surface colour; the body sits under it
-    let bar = if focused { ui::WIN_BAR } else { ui::WIN_BAR_IDLE };
-    s.rrect(x, y, ww, TITLE_H + r, r, bar, 255);
-    s.draw_canvas_rounded(&w.content, x, y + TITLE_H as isize, r as isize);
+    // the tab in the app's colour; the focused one runs along the whole top edge
+    let e = elements::of(w.kind);
+    let idle = Color::hex(if light { 0xc3c8ce } else { 0x2c2f34 });
+    let fill = if focused { e.group.color() } else { idle };
+    s.rrect(x, y, tab, TITLE_H + r, r, fill, 255);
+    s.draw_canvas_rounded(&w.content, x, top, r as isize);
+    s.fill_rect(x, top - 2, ww, 2, fill);
 
     // caption buttons on the right: minimise, maximise, close
     let mx = mouse::X.load(Ordering::Relaxed) as isize;
     let my = mouse::Y.load(Ordering::Relaxed) as isize;
     let can_max = w.app.resizable();
-    let ink = if focused { ui::TEXT } else { Color::hex(0x8b919c) };
+    let ink = if focused { ui::WHITE } else { Color::hex(if light { 0x3a3f45 } else { 0xa6abb3 }) };
     for (k, (bx, by)) in [w.min_button(), w.max_button(), w.close_button()].into_iter().enumerate() {
         let hot = ui::inside(mx, my, bx - CAP_W as isize / 2, y, CAP_W, TITLE_H);
-        let enabled = k != 1 || can_max;
+        if k == 1 && !can_max {
+            continue;
+        }
         let left = bx - CAP_W as isize / 2;
-        if hot && enabled {
-            if k == 2 {
-                // the close button turns red, and keeps the window's top-right corner round
-                s.rrect(left, y, CAP_W, TITLE_H, r, Color::hex(0xc42b1c), 255);
-                s.fill_rect(left, y, CAP_W / 2, TITLE_H, Color::hex(0xc42b1c));
-                s.fill_rect(left, y + r as isize, CAP_W, TITLE_H - r, Color::hex(0xc42b1c));
-            } else {
-                s.blend_rect(left, y, CAP_W, TITLE_H, ui::WHITE, 20);
-            }
+        if hot {
+            s.rrect(left + 4, y + 5, CAP_W - 8, TITLE_H - 10, 3, ui::WHITE, 60);
             ui::HAND.store(true, Ordering::Relaxed);
         }
-        let col = if !enabled { Color::hex(0x55595f) } else if hot && k == 2 { ui::WHITE } else { ink };
+        let col = ink;
         match k {
             0 => s.fill_rect(bx - 5, by, 10, 1, col),
             1 => {
@@ -2123,14 +2085,10 @@ fn draw_window(s: &mut Canvas, w: &Window, focused: bool) {
         }
     }
 
-    // app icon and title on the left
-    let title = w.kind.title();
-    let tc = if focused { ui::TEXT } else { Color::hex(0x8b919c) };
-    ui::icon(s, x + 12, y + (TITLE_H as isize - 22) / 2, 22, w.kind.icon());
-    font::draw(s, x + 42, y + (TITLE_H as isize - 18) / 2, title, 13, Weight::Regular, tc);
-    if !maxed {
-        s.rrect_outline(x, y, ww, wh, WIN_R, ui::WHITE, if focused { 30 } else { 16 });
-    }
+    // the symbol and the name
+    let tc = if focused { ui::WHITE } else { ink };
+    font::centered(s, x, TITLE_H + 6, y + 7, e.symbol, 17, Weight::Semibold, tc);
+    font::draw(s, x + TITLE_H as isize + 10, y + 8, w.kind.title(), 14, Weight::Regular, tc);
 }
 
 fn outline_rect(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, col: Color) {
@@ -2266,7 +2224,7 @@ pub fn uptime_text() -> String {
 }
 
 /// How long a window takes to appear (ms).
-const ANIM_MS: u64 = 220;
+const ANIM_MS: u64 = 280;
 
 /// Draws a window that is still appearing: it rises 28 px and fades in, with an
 /// ease-out curve. The fade blends what was under the window back on top.
@@ -2274,9 +2232,29 @@ fn draw_window_animated(s: &mut Canvas, w: &mut Window, focused: bool, age: u64)
     let t = age as u32 * 256 / ANIM_MS as u32; // 0..256
     let inv = 256 - t;
     let ease = 256 - inv * inv * inv / (256 * 256); // 1 - (1 - t)^3
+    if let Some((fx, fy, size)) = w.from {
+        // The tile itself grows into the window, then clears to show the content.
+        const GROWN: u32 = 160;
+        let (bx, by, bw, bh) = (w.x, w.y + TITLE_H as isize, w.w(), w.h() - TITLE_H);
+        let e = elements::of(w.kind);
+        let fill = elements::HOT.mix(e.group.color(), (t * 255 / 256) as u8);
+        if t < GROWN {
+            let k = GROWN - t;
+            let k = (256 - k * k * k * 256 / (GROWN * GROWN * GROWN)) as isize;
+            let at = |a: isize, b: isize| a + (b - a) * k / 256;
+            let (x, y) = (at(fx, bx), at(fy, by));
+            let (tw, th) = (at(size as isize, bw as isize) as usize, at(size as isize, bh as isize) as usize);
+            s.rrect(x, y, tw, th, 3, fill, 255);
+            font::centered(s, x, tw, y + th as isize / 2 - 28, e.symbol, 41, Weight::Semibold, ui::WHITE);
+        } else {
+            draw_window(s, w, focused);
+            s.rrect(bx, by, bw, bh, win_r(), fill, ((256 - t) * 255 / (256 - GROWN)).min(255) as u8);
+        }
+        return;
+    }
     let dy = (28 * (256 - ease) / 256) as isize;
     // remember the area the window (and its shadow) will cover
-    let pad = 32isize;
+    let pad = 44isize;
     let x0 = (w.x - pad).max(0) as usize;
     let y0 = (w.y - pad).max(0) as usize;
     let x1 = ((w.x + w.w() as isize + pad).max(0) as usize).min(s.w);

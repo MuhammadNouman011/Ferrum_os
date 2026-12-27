@@ -3,7 +3,7 @@
 //! memory is in use, and every interrupt as it happens.
 
 use crate::canvas::Canvas;
-use crate::desktop::{self, darken};
+use crate::desktop::darken;
 use crate::gfx::{palette, Color, FontSize};
 use crate::task::{self, Mode, State, HISTORY};
 use crate::{allocator, interrupts, memory, syscall, time};
@@ -39,10 +39,10 @@ pub struct XRay {
 }
 
 const LANES: [(&str, u32); 4] = [
-    ("TIMER", 0xff9a3c),
-    ("KEYBOARD", 0x4ade80),
-    ("MOUSE", 0x60a5fa),
-    ("SYSCALL", 0xf472b6),
+    ("Timer", 0xff9a3c),
+    ("Keyboard", 0x4ade80),
+    ("Mouse", 0x60a5fa),
+    ("System call", 0xf472b6),
 ];
 
 impl XRay {
@@ -59,17 +59,16 @@ impl XRay {
 
     pub fn draw(&mut self, s: &mut Canvas) {
         let (w, h) = (s.w, s.h);
-        // below the top bar, above the dock
-        let top = desktop::TOPBAR_H as isize;
-        darken(s, 0, top, w, h - desktop::TASKBAR_H - desktop::TOPBAR_H, 2);
+        let top = 0isize;
+        darken(s, 0, top, w, h, 2);
 
-        s.text(30, top + 12, "X-RAY MODE", FontSize::Large, true, palette::EMBER);
-        s.text(250, top + 24, "live view inside the Ferrum kernel   -   F2 / Esc / click to exit", SMALL, false, palette::IRON);
+        s.text(30, top + 12, "X-Ray", FontSize::Large, true, palette::EMBER);
+        s.text(150, top + 24, "Inside the running kernel. F2, Esc or a click closes it.", SMALL, false, palette::IRON);
 
         let col_w = (w - 90) / 2;
         let left = 30isize;
         let right = left + col_w as isize + 30;
-        let bottom = h as isize - desktop::TASKBAR_H as isize - 8;
+        let bottom = h as isize - 8;
         self.timeline(s, left, top + 58, col_w, 276);
         self.processes(s, left, top + 346, col_w, bottom - top - 346);
         self.memory(s, right, top + 58, col_w, 250);
@@ -78,7 +77,7 @@ impl XRay {
 
     /// The CPU Gantt chart: one row per process, one column per millisecond.
     fn timeline(&mut self, s: &mut Canvas, x: isize, y: isize, w: usize, h: usize) {
-        panel(s, x, y, w, h, "CPU SCHEDULER  -  who ran in each of the last 600 ms");
+        panel(s, x, y, w, h, "Scheduler: who ran in each of the last 600 ms");
         let (hist, pos, policy, rows) = task::with(|t| {
             let mut pids: Vec<(u32, String)> = t.tasks.iter().map(|x| (x.pid, x.name.clone())).collect();
             pids.truncate(9);
@@ -110,7 +109,7 @@ impl XRay {
     }
 
     fn processes(&mut self, s: &mut Canvas, x: isize, y: isize, w: usize, h: isize) {
-        panel(s, x, y, w, h as usize, "PROCESS TABLE");
+        panel(s, x, y, w, h as usize, "Processes");
         let rows: Vec<(u32, String, State, Mode, u8, u64)> = task::with(|t| {
             t.tasks.iter().map(|p| (p.pid, p.name.clone(), p.state, p.mode, p.priority, p.cpu_ticks)).collect()
         });
@@ -124,7 +123,7 @@ impl XRay {
     }
 
     fn memory(&mut self, s: &mut Canvas, x: isize, y: isize, w: usize, h: usize) {
-        panel(s, x, y, w, h, "PHYSICAL MEMORY  -  every cell is a slice of RAM");
+        panel(s, x, y, w, h, "Physical memory: every cell is a slice of RAM");
         memory::usage_map(&mut self.memmap);
         let cols = 32;
         let rows = self.memmap.len() / cols;
@@ -151,7 +150,7 @@ impl XRay {
 
     /// Interrupt rain: every interrupt the CPU receives drops a particle.
     fn interrupts(&mut self, s: &mut Canvas, x: isize, y: isize, w: usize, h: isize) {
-        panel(s, x, y, w, h as usize, "INTERRUPTS  -  every drop is one hardware event");
+        panel(s, x, y, w, h as usize, "Interrupts: every drop is one hardware event");
         let counts = [
             interrupts::ticks(),
             interrupts::KEY_IRQS.load(Ordering::Relaxed),
@@ -201,6 +200,5 @@ impl XRay {
 fn panel(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, title: &str) {
     darken(s, x, y, w, h, 1);
     s.rect_outline(x, y, w, h, Color::hex(0x5a2a14));
-    s.fill_rect(x, y, 3, h, palette::RUST);
     s.text(x + 14, y + 8, title, SMALL, true, palette::EMBER);
 }

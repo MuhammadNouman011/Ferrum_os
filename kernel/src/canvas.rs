@@ -60,17 +60,19 @@ impl Canvas {
             if py < 0 || py >= self.h as isize {
                 continue;
             }
-            // how far the rounded corner cuts into this row
-            let dy = if ty < r { r - ty } else if ty >= h as isize - r { ty - (h as isize - r - 1) } else { 0 };
-            let cut = if dy > 0 { r - crate::canvas::isqrt((r * r - (dy - 1).min(r) * (dy - 1).min(r)).max(0) as u64) as isize } else { 0 };
-            let x0 = (x + cut).max(0);
-            let x1 = (x + w as isize - cut).min(self.w as isize);
+            let cy = if ty < r { r - ty } else if ty >= h as isize - r { ty - (h as isize - r - 1) } else { 0 };
+            let x0 = x.max(0);
+            let x1 = (x + w as isize).min(self.w as isize);
             let row = py as usize * self.w;
             for px in x0..x1 {
                 let p = &mut self.px[row + px as usize];
                 let (rr, gg, bb) = ((*p >> 16 & 255) as i32, (*p >> 8 & 255) as i32, (*p & 255) as i32);
                 let shift = 255 - rr.max(gg).max(bb) - rr.min(gg).min(bb);
-                *p = ((rr + shift) as u32) << 16 | ((gg + shift) as u32) << 8 | (bb + shift) as u32;
+                let v = ((rr + shift) as u32) << 16 | ((gg + shift) as u32) << 8 | (bb + shift) as u32;
+                // corner pixels change only as far as the rounded shape covers them
+                let tx = px - x;
+                let cx = if cy == 0 { 0 } else if tx < r { r - tx } else if tx >= w as isize - r { tx - (w as isize - r - 1) } else { 0 };
+                *p = if cx == 0 { v } else { blend_px(*p, v, corner_coverage(cx, cy, r) as u32) };
             }
         }
     }
@@ -82,7 +84,7 @@ impl Canvas {
 
     pub fn fill_rect(&mut self, x: isize, y: isize, w: usize, h: usize, c: Color) {
         let v = pack(c);
-        let x0 = x.max(0) as usize;
+        let x0 = (x.max(0) as usize).min(self.w);
         let y0 = y.max(0) as usize;
         let x1 = ((x + w as isize).max(0) as usize).min(self.w);
         let y1 = ((y + h as isize).max(0) as usize).min(self.h);
@@ -94,7 +96,7 @@ impl Canvas {
 
     /// Semi-transparent rectangle.
     pub fn blend_rect(&mut self, x: isize, y: isize, w: usize, h: usize, c: Color, a: u8) {
-        let x0 = x.max(0) as usize;
+        let x0 = (x.max(0) as usize).min(self.w);
         let y0 = y.max(0) as usize;
         let x1 = ((x + w as isize).max(0) as usize).min(self.w);
         let y1 = ((y + h as isize).max(0) as usize).min(self.h);
@@ -110,7 +112,7 @@ impl Canvas {
     /// Blends colour `c` over a rectangle with opacity going from `a_top` to `a_bottom`.
     #[allow(clippy::too_many_arguments)]
     pub fn vgradient_blend(&mut self, x: isize, y: isize, w: usize, h: usize, c: Color, a_top: u8, a_bottom: u8) {
-        let x0 = x.max(0) as usize;
+        let x0 = (x.max(0) as usize).min(self.w);
         let y0 = y.max(0) as usize;
         let x1 = ((x + w as isize).max(0) as usize).min(self.w);
         let y1 = ((y + h as isize).max(0) as usize).min(self.h);
@@ -478,7 +480,7 @@ impl Canvas {
 
 /// How much of the pixel at (cx, cy) inside a corner square (both counted from
 /// the corner's outer edge, 1..=r) lies inside a circle of radius `r`. 0..=255.
-fn corner_coverage(cx: isize, cy: isize, r: isize) -> u8 {
+pub fn corner_coverage(cx: isize, cy: isize, r: isize) -> u8 {
     // distance from the circle centre to the pixel centre, in 1/16 px
     let (hx, hy) = (2 * cx - 1, 2 * cy - 1); // half-pixel units
     let d16 = dist16_half(hx * hx + hy * hy);
@@ -567,14 +569,14 @@ impl ShadowMask {
                     px = x + wi;
                     continue;
                 }
-                let qx = ((2 * px + 1 - cx2).abs() - hw2).max(0);
-                let qy = ((2 * py + 1 - cy2).abs() - hh2).max(0);
-                // distance outside the rounded box, in 1/16 px
-                let d16 = dist16_half(qx * qx + qy * qy) - r * 16;
+                let qx = (2 * px + 1 - cx2).abs() - hw2;
+                let qy = (2 * py + 1 - cy2).abs() - hh2;
+                // distance from the edge of the rounded box in 1/16 px, negative inside
+                let d16 = if qx > 0 && qy > 0 { dist16_half(qx * qx + qy * qy) } else { qx.max(qy) * 8 } - r * 16;
                 if d16 < sp * 16 {
-                    // inside the shifted box (below the window): full strength
-                    let t = (sp * 16 - d16).min(sp * 16);
-                    let a = (strength as isize * t * t / (sp * sp * 256)) as u8;
+                    // fades smoothly from well inside the edge to `spread` outside it
+                    let t = ((sp * 16 - d16) * 256 / (sp * 32)).clamp(0, 256);
+                    let a = (strength as isize * (t * t * (768 - 2 * t) >> 16) / 256) as u8;
                     if a > 0 {
                         let rel = px - ox;
                         if rel == last + 1 && !spans.is_empty() {

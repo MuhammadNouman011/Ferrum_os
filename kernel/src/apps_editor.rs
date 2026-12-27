@@ -16,7 +16,7 @@ const LINE_H: isize = 20;
 const SIDE_W: usize = 190;
 const TOP_H: isize = 44;
 
-const BG: Color = Color::hex(0x161922);
+const BG: Color = Color::hex(0x1b1d21);
 const GUTTER: Color = Color::hex(0x5c6370);
 const INK: Color = Color::hex(0xdcdfe4);
 const KEYWORD: Color = Color::hex(0xc678dd);
@@ -257,7 +257,7 @@ impl Editor {
         let (w, h) = (c.w, c.h);
         c.fill(BG);
         // file list
-        c.fill_rect(0, 0, SIDE_W, h, Color::hex(0x1b1f2a));
+        c.fill_rect(0, 0, SIDE_W, h, Color::hex(0x24262b));
         ui::button(c, 12, 10, SIDE_W - 24, 32, "New note", ui::accent(), Color::hex(0x14100c));
         for (i, n) in Self::files().iter().enumerate() {
             let y = 56 + i as isize * 32;
@@ -278,7 +278,7 @@ impl Editor {
         // title bar of the editor
         let ex = SIDE_W as isize;
         let ew = w - SIDE_W;
-        c.fill_rect(ex, 0, ew, TOP_H as usize, Color::hex(0x1d212c));
+        c.fill_rect(ex, 0, ew, TOP_H as usize, Color::hex(0x24262b));
         let title = if self.changed { alloc::format!("{}  (not saved)", self.name) } else { self.name.clone() };
         font::draw(c, ex + 16, 13, &title, 15, Weight::Semibold, ui::WHITE);
         let status = if ticks().saturating_sub(self.saved_at) < 2000 && self.saved_at != 0 {
@@ -302,7 +302,7 @@ impl Editor {
         for (k, line) in self.lines.iter().enumerate().skip(self.top).take(rows) {
             let y = TOP_H + 8 + (k - self.top) as isize * LINE_H;
             if k == self.row {
-                c.fill_rect(ex, y - 2, ew, LINE_H as usize, Color::hex(0x20242f));
+                c.fill_rect(ex, y - 2, ew, LINE_H as usize, Color::hex(0x2a2d32));
             }
             let num = alloc::format!("{}", k + 1);
             let nx = ex + gw - cw - num.len() as isize * cw;
@@ -316,7 +316,7 @@ impl Editor {
                 c.text(x, y, line, MONO, false, INK);
             }
         }
-        c.fill_rect(ex + gw, TOP_H, 1, h - TOP_H as usize, Color::hex(0x2a2f3a));
+        c.fill_rect(ex + gw, TOP_H, 1, h - TOP_H as usize, Color::hex(0x383b42));
         // cursor
         if focused && (ticks() / 500) % 2 == 0 && self.row >= self.top && self.row < self.top + rows {
             let col = self.col.min(self.line_len(self.row)) as isize;

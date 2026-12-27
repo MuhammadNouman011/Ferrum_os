@@ -25,10 +25,10 @@ use spin::Mutex;
 
 const SMALL: FontSize = FontSize::Small;
 const MED: FontSize = FontSize::Medium;
-const BG: Color = Color::hex(0x161922);
-const PANEL: Color = Color::hex(0x1d212c);
-const FIELD: Color = Color::hex(0x0f1218);
-const MUTED: Color = Color::hex(0x9aa1b2);
+const BG: Color = Color::hex(0x1b1d21);
+const PANEL: Color = Color::hex(0x24262b);
+const FIELD: Color = Color::hex(0x17191c);
+const MUTED: Color = Color::hex(0xa0a5ad);
 const TEXT: Color = Color::hex(0xe8e6e3);
 const GOOD: Color = Color::hex(0x4ade80);
 const BAD: Color = Color::hex(0xf87171);
@@ -67,8 +67,8 @@ impl Field {
     }
 
     pub fn draw(&self, c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, placeholder: &str, prefix: Option<(&str, Color)>) {
-        c.rrect(x, y, w, h, h / 2, FIELD, 255);
-        c.rrect_outline(x, y, w, h, h / 2, if self.focused { ui::accent() } else { ui::LINE }, 255);
+        c.rrect(x, y, w, h, 4, FIELD, 255);
+        c.rrect_outline(x, y, w, h, 4, if self.focused { ui::accent() } else { ui::LINE }, 255);
         let mut tx = x + 16;
         let ty = y + (h as isize - 16) / 2;
         if let Some((p, col)) = prefix {
@@ -1505,7 +1505,7 @@ impl Assistant {
         }
         for (cx, cy, cwid, s) in chips {
             let hot = ui::hovered(cx, cy, cwid, 34);
-            c.rrect(cx, cy, cwid, 34, 17, if hot { Color::hex(0x30333b) } else { Color::hex(0x24272d) }, 255);
+            c.rrect(cx, cy, cwid, 34, 4, if hot { Color::hex(0x30333b) } else { Color::hex(0x24272d) }, 255);
             c.rrect_outline(cx, cy, cwid, 34, 17, if hot { ui::accent() } else { Color::hex(0x3a3e46) }, 255);
             font::draw(c, cx + 15, cy + 7, s, 14, Weight::Regular, ui::TEXT);
         }
@@ -1566,7 +1566,7 @@ fn draw_message(c: &mut Canvas, m: &Msg, x0: isize, cw: usize, y: &mut isize) {
         let bh = lines.len() as isize * lh + 20;
         *y -= bh;
         let x = x0 + cw as isize - bw as isize;
-        c.rrect(x, *y, bw, bh as usize, 18, Color::hex(0x30333b), 255);
+        c.rrect(x, *y, bw, bh as usize, 4, Color::hex(0x30333b), 255);
         for (i, l) in lines.iter().enumerate() {
             font::draw(c, x + 16, *y + 9 + i as isize * lh, l, 15, Weight::Regular, ui::WHITE);
         }
@@ -1654,9 +1654,7 @@ impl SecurityCenter {
         drop(fw);
 
         // header: score ring and one plain sentence about it
-        let tint = if score >= 80 { 0x0f2a22 } else if score >= 50 { 0x2a250f } else { 0x2a1215 };
-        c.vline_gradient(0, 0, w, 170, Color::hex(tint), BG);
-        ui::ring(c, 84, 86, 58, 9, score as usize, col, Color::hex(0x2a303a));
+        ui::ring(c, 84, 86, 58, 9, score as usize, col, Color::hex(0x383b42));
         font::centered(c, 26, 116, 62, &alloc::format!("{score}"), 34, Weight::Semibold, ui::WHITE);
         font::centered(c, 26, 116, 104, "out of 100", 12, Weight::Regular, MUTED);
         let verdict = if score >= 80 { "You are well protected" } else if score >= 50 { "Some protections are off" } else { "Your system is at risk" };
@@ -1677,7 +1675,7 @@ impl SecurityCenter {
                 "lock" => "Lock the screen",
                 _ => "Clear firewall rules",
             };
-            let bg = if id == "firewall" && !on { BAD } else { Color::hex(0x2a2f3a) };
+            let bg = if id == "firewall" && !on { BAD } else { Color::hex(0x383b42) };
             ui::button(c, bx, by, bw, 34, label, bg, ui::WHITE);
         }
 
@@ -1693,7 +1691,7 @@ impl SecurityCenter {
         let tw = (w - 32 - 3 * 12) / 4;
         for (i, (label, value, vcol, detail)) in tiles.iter().enumerate() {
             let x = 16 + i as isize * (tw as isize + 12);
-            c.rrect(x, 182, tw, 92, 10, PANEL, 255);
+            c.rrect(x, 182, tw, 92, 4, PANEL, 255);
             font::draw(c, x + 16, 196, label, 13, Weight::Regular, MUTED);
             font::draw(c, x + 16, 218, &font::fit(value, 20, Weight::Semibold, tw - 32), 20, Weight::Semibold, *vcol);
             font::draw(c, x + 16, 248, &font::fit(detail, 12, Weight::Regular, tw - 32), 12, Weight::Regular, MUTED);
@@ -1705,8 +1703,8 @@ impl SecurityCenter {
         let lw = (w - 44) * 11 / 20;
         let rw = w - 44 - lw;
         let rx = 28 + lw as isize;
-        c.rrect(16, top, lw, ph, 10, PANEL, 255);
-        c.rrect(rx, top, rw, ph, 10, PANEL, 255);
+        c.rrect(16, top, lw, ph, 4, PANEL, 255);
+        c.rrect(rx, top, rw, ph, 4, PANEL, 255);
         font::draw(c, 32, top + 14, "Checks", 15, Weight::Semibold, ui::WHITE);
         font::draw(c, rx + 16, top + 14, "Activity", 15, Weight::Semibold, ui::WHITE);
         for (i, (ok, text)) in checks.iter().enumerate() {
@@ -1858,7 +1856,6 @@ impl NetworkApp {
         c.fill(BG);
         let up = net::UP.load(Ordering::Relaxed);
         let (good, bad) = (GOOD, BAD);
-        c.vline_gradient(0, 0, w, 110, Color::hex(if up { 0x10261c } else { 0x2a1215 }), BG);
         ui::icon(c, 20, 22, 52, ui::Icon::Network);
         font::draw(c, 88, 22, if up { "Network connected" } else { "No network" }, 24, Weight::Semibold, ui::WHITE);
         let mac = net::mac().map(|m| alloc::format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])).unwrap_or_else(|| String::from("-"));
@@ -1874,13 +1871,13 @@ impl NetworkApp {
         let tw = (w - 32 - 2 * 12) / 3;
         for (i, (k, v)) in tiles.iter().enumerate() {
             let x = 16 + i as isize * (tw as isize + 12);
-            c.rrect(x, 104, tw, 70, 10, PANEL, 255);
+            c.rrect(x, 104, tw, 70, 4, PANEL, 255);
             font::draw(c, x + 16, 116, k, 13, Weight::Regular, MUTED);
             font::draw(c, x + 16, 138, v, 18, Weight::Semibold, ui::WHITE);
         }
 
         // live traffic
-        c.rrect(16, 186, w - 32, 114, 10, PANEL, 255);
+        c.rrect(16, 186, w - 32, 114, 4, PANEL, 255);
         font::draw(c, 32, 198, "Traffic", 15, Weight::Semibold, ui::WHITE);
         let traffic = alloc::format!(
             "{} packets in ({} KB), {} out ({} KB)",
@@ -1895,7 +1892,7 @@ impl NetworkApp {
 
         for (bx, bw, label) in Self::btns(w) {
             let busy = self.job.is_some();
-            ui::button(c, bx, NET_BTN_Y, bw, 34, label, if busy { Color::hex(0x20242e) } else { Color::hex(0x2a2f3a) }, ui::WHITE);
+            ui::button(c, bx, NET_BTN_Y, bw, 34, label, if busy { Color::hex(0x2a2d32) } else { Color::hex(0x383b42) }, ui::WHITE);
         }
         let mut y = NET_BTN_Y + 46;
         for l in &self.output {
@@ -1910,7 +1907,7 @@ impl NetworkApp {
         if ph < 60 {
             return;
         }
-        c.rrect(16, top, w - 32, ph, 10, PANEL, 255);
+        c.rrect(16, top, w - 32, ph, 4, PANEL, 255);
         font::draw(c, 32, top + 14, "Devices on the PCI bus", 15, Weight::Semibold, ui::WHITE);
         let mut ry = top + 46;
         for d in &self.pci {

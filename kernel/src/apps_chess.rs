@@ -498,7 +498,7 @@ impl Chess {
         for (i, (label, _)) in LEVELS.iter().enumerate() {
             let on = self.level == i;
             let (bg, fg) = if on { (ui::WHITE, Color::hex(0x1e1a16)) } else { (Color::hex(0x4a3a2e), ui::WHITE) };
-            c.rrect(sx + i as isize * 84, oy + 34, 78, 34, 17, bg, 255);
+            c.rrect(sx + i as isize * 84, oy + 34, 78, 34, 4, bg, 255);
             font::centered(c, sx + i as isize * 84, 78, oy + 42, label, 13, Weight::Semibold, fg);
         }
         button(c, sx, oy + 84, 246, 40, "New game", ui::accent(), Color::hex(0x14161c));

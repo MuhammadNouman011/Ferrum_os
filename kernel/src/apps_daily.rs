@@ -204,15 +204,15 @@ impl Clock {
         c.fill(ui::WIN_BG);
         // one segmented switch for the three pages
         let (x0, _) = self.page_tab(0);
-        c.rrect(x0 - 4, 12, 366, 46, 23, Color::hex(0x2a2d34), 255);
+        c.rrect(x0 - 4, 12, 366, 46, 4, Color::hex(0x2a2d34), 255);
         for (i, name) in PAGES.iter().enumerate() {
             let (x, w) = self.page_tab(i);
             let on = self.page == i;
             let hot = ui::hovered(x, 16, w, 38);
             if on {
-                c.rrect(x, 16, w, 38, 19, ui::accent(), 255);
+                c.rrect(x, 16, w, 38, 4, ui::accent(), 255);
             } else if hot {
-                c.rrect(x, 16, w, 38, 19, ui::WHITE, 18);
+                c.rrect(x, 16, w, 38, 4, ui::WHITE, 18);
             }
             font::centered(c, x, w, 25, name, 15, Weight::Semibold, if on { INK } else { ui::TEXT });
         }
@@ -262,7 +262,7 @@ impl Clock {
         for (i, dir) in [1isize, -1].into_iter().enumerate() {
             let bx = x + 280 + i as isize * 38;
             if ui::hovered(bx, 84, 34, 34) {
-                c.rrect(bx, 84, 34, 34, 17, ui::WHITE, 26);
+                c.rrect(bx, 84, 34, 34, 4, ui::WHITE, 26);
             }
             let (mx, my) = (bx + 17, 101);
             ui::line(c, mx - 3 * dir, my, mx + 3 * dir, my - 6, 2, ui::TEXT);
@@ -591,7 +591,7 @@ impl Weather {
         for (i, (name, ..)) in CITIES.iter().enumerate() {
             let (x, y, w, h) = self.city_chip(i);
             let here = self.report.as_ref().is_some_and(|r| r.place == *name);
-            c.rrect(x, y, w, h, 18, ui::WHITE, if here { 70 } else if ui::hovered(x, y, w, h) { 46 } else { 22 });
+            c.rrect(x, y, w, h, 4, ui::WHITE, if here { 70 } else if ui::hovered(x, y, w, h) { 46 } else { 22 });
             font::centered(c, x, w, y + 9, name, 13, if here { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
         }
 
@@ -634,7 +634,7 @@ impl Weather {
         // the week, on one shared panel
         let (px, py) = (24isize, c.h as isize - 218);
         let pw = c.w - 48;
-        c.rrect(px, py, pw, 170, 16, Color::rgb(0, 0, 0), 60);
+        c.rrect(px, py, pw, 170, 4, Color::rgb(0, 0, 0), 60);
         let n = r.days.len().clamp(1, 7);
         let cw = pw / n;
         for (i, d) in r.days.iter().take(7).enumerate() {

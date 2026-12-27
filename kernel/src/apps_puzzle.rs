@@ -425,7 +425,7 @@ impl Sudoku {
             let (lx, ly) = self.level_rect(i);
             let on = self.holes == [36, 46, 54][i];
             let (bg, fg) = if on { (ui::WHITE, Color::hex(0x14242b)) } else { (Color::hex(0x2c4a4a), ui::WHITE) };
-            c.rrect(lx, ly, 64, 34, 17, bg, 255);
+            c.rrect(lx, ly, 64, 34, 4, bg, 255);
             font::centered(c, lx, 64, ly + 8, label, 13, Weight::Semibold, fg);
         }
         let (lx, ly) = self.level_rect(0);
