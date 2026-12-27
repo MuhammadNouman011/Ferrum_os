@@ -339,9 +339,29 @@ pub fn decrypt(args: &[&str]) {
 }
 
 pub fn passwd(args: &[&str]) {
-    let pw = args.join(" ");
+    // with a password set, the first word has to be that password
+    let rest = if security::has_password() {
+        let Some((old, rest)) = args.split_first().filter(|(_, r)| !r.is_empty()) else {
+            tprintln!("usage: passwd <current> <new>     (passwd <current> --remove to clear it)");
+            tprintln!("       If the current password has spaces, use Settings, Sign-in.");
+            return;
+        };
+        if !security::check_password(old) {
+            let left = security::lockout_ms();
+            if left > 0 {
+                tcolor!(palette::ERR, "  too many wrong passwords: wait {} s\n", left.div_ceil(1000));
+            } else {
+                tcolor!(palette::ERR, "  the current password is not correct\n");
+            }
+            return;
+        }
+        rest
+    } else {
+        args
+    };
+    let pw = rest.join(" ");
     if pw.is_empty() {
-        tprintln!("usage: passwd <new password>     (passwd --remove to clear it)");
+        tprintln!("usage: passwd <new password>");
         return;
     }
     if pw == "--remove" {

@@ -274,9 +274,34 @@ struct Login {
     salt: [u8; 16],
     hash: Option<[u8; 32]>,
     failures: u32,
+    /// no sign-in before this tick (after too many wrong passwords)
+    paused_until: u64,
 }
 
-static LOGIN: Mutex<Login> = Mutex::new(Login { salt: [0; 16], hash: None, failures: 0 });
+static LOGIN: Mutex<Login> = Mutex::new(Login { salt: [0; 16], hash: None, failures: 0, paused_until: 0 });
+
+/// salt (16 bytes) + hash (32 bytes)
+const LOGIN_FILE: &str = ".login";
+const MAX_WRONG: u32 = 5;
+const PAUSE_MS: u64 = 30_000;
+
+/// Reads the saved password hash from the disk (at boot).
+pub fn load_login() {
+    if let Ok(d) = crate::fs::read_system(LOGIN_FILE) {
+        if d.len() == 48 {
+            let mut l = LOGIN.lock();
+            l.salt.copy_from_slice(&d[..16]);
+            let mut h = [0u8; 32];
+            h.copy_from_slice(&d[16..]);
+            l.hash = Some(h);
+        }
+    }
+}
+
+/// How long sign-in stays paused, in milliseconds (0 = not paused).
+pub fn lockout_ms() -> u64 {
+    LOGIN.lock().paused_until.saturating_sub(crate::interrupts::ticks())
+}
 
 pub fn has_password() -> bool {
     LOGIN.lock().hash.is_some()
@@ -289,12 +314,17 @@ pub fn set_password(pw: &str) {
     let mut l = LOGIN.lock();
     if pw.is_empty() {
         l.hash = None;
+        l.failures = 0;
         drop(l);
+        crate::fs::remove_system(LOGIN_FILE);
+        crate::face::forget(); // face sign-in needs a password behind it
         log(Level::Warn, "Login password removed");
     } else {
         l.salt = salt;
         l.hash = Some(hash);
+        l.failures = 0;
         drop(l);
+        crate::fs::write_system(LOGIN_FILE, &[&salt[..], &hash[..]].concat());
         log(Level::Info, "Login password changed (salted SHA-256, 2000 rounds)");
     }
 }
@@ -307,6 +337,9 @@ pub fn check_password(pw: &str) -> bool {
             Some(h) => (l.salt, h),
         }
     };
+    if lockout_ms() > 0 {
+        return false;
+    }
     let ok = derive_key(pw, &salt) == hash;
     let mut l = LOGIN.lock();
     if ok {
@@ -316,10 +349,16 @@ pub fn check_password(pw: &str) -> bool {
     } else {
         l.failures += 1;
         let n = l.failures;
+        if n % MAX_WRONG == 0 {
+            l.paused_until = crate::interrupts::ticks() + PAUSE_MS;
+        }
         drop(l);
         log(Level::Warn, &alloc::format!("Failed login attempt #{n}"));
         if n == 3 {
             task::alert(String::from("Brute force?"), String::from("3 wrong passwords in a row at the lock screen"));
+        }
+        if n % MAX_WRONG == 0 {
+            log(Level::Alert, &alloc::format!("{n} wrong passwords: sign-in paused for {} seconds", PAUSE_MS / 1000));
         }
     }
     ok
@@ -553,7 +592,7 @@ pub fn audit() -> (u32, Vec<(bool, String)>) {
     checks.push((has_password(), String::from(if has_password() {
         "Lock screen password set (salted hash)"
     } else {
-        "No lock screen password - set one with 'passwd'"
+        "No lock screen password - set one in Settings, Sign-in"
     })));
     let (fw_on, rules) = {
         let f = FIREWALL.lock();

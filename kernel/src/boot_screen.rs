@@ -161,6 +161,57 @@ pub fn finish(l: &Layout, ms: u64) {
     *g = None;
 }
 
+/// The shutdown screen: `c` (what is on the screen now) fades to black, then the
+/// mark and the spinner show with `text` until `busy` turns false (at least 2 s).
+pub fn farewell(c: &mut Canvas, text: &str, busy: impl Fn() -> bool) {
+    let l = Layout { w: c.w, h: c.h };
+    let black = Color::rgb(0, 0, 0);
+    for _ in 0..9 {
+        c.blend_rect(0, 0, l.w, l.h, black, 90);
+        blit(&l, c, 0, 0, l.w, l.h);
+        crate::task::sleep_ms(16);
+    }
+    c.fill(black);
+    blit(&l, c, 0, 0, l.w, l.h);
+    let (tx, ty) = tile_pos(&l);
+    for step in 1..=8u32 {
+        c.fill_rect(tx - 200, ty - 10, TILE + 400, TILE + 110, black);
+        draw_mark(c, &l, (step * 255 / 8) as u8);
+        blit(&l, c, tx - 200, ty - 10, TILE + 400, TILE + 110);
+        crate::task::sleep_ms(20);
+    }
+    let (cx, cy) = spinner_center(&l);
+    line_below(c, &l, text);
+    let start = now_ms();
+    T0.store(start, Ordering::Relaxed);
+    while busy() || now_ms() - start < 2000 {
+        draw_spinner(c, &l, now_ms());
+        blit(&l, c, cx - SPIN_R - 8, cy - SPIN_R - 8, 2 * SPIN_R as usize + 16, 2 * SPIN_R as usize + 16);
+        crate::task::sleep_ms(14);
+    }
+    for _ in 0..7 {
+        c.blend_rect(0, 0, l.w, l.h, black, 110);
+        blit(&l, c, 0, 0, l.w, l.h);
+        crate::task::sleep_ms(16);
+    }
+    c.fill(black);
+    blit(&l, c, 0, 0, l.w, l.h);
+}
+
+/// One line of text under the spinner, replacing the one before.
+pub fn line_below(c: &mut Canvas, l: &Layout, text: &str) {
+    let y = spinner_center(l).1 + SPIN_R + 34;
+    c.fill_rect(0, y, l.w, 34, Color::rgb(0, 0, 0));
+    font::centered(c, 0, l.w, y, text, 20, Weight::Regular, Color::hex(0xf2f2f2));
+    blit(l, c, 0, y, l.w, 34);
+}
+
+/// For machines that cannot switch themselves off.
+pub fn safe_to_turn_off(c: &mut Canvas) {
+    let l = Layout { w: c.w, h: c.h };
+    line_below(c, &l, "It is now safe to turn off your computer");
+}
+
 /// Milliseconds since power-on, from the CPU's time-stamp counter (timer
 /// interrupts are not running yet while the kernel boots).
 fn now_ms() -> u64 {

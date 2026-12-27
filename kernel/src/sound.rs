@@ -50,6 +50,11 @@ pub fn boot_chime() {
     play(&[(523, 90), (0, 20), (659, 90), (0, 20), (784, 90), (0, 20), (1047, 260)]);
 }
 
+/// The boot chime backwards: Ferrum goes to sleep.
+pub fn shutdown_chime() {
+    play(&[(1047, 90), (0, 20), (784, 90), (0, 20), (659, 90), (0, 20), (523, 260)]);
+}
+
 pub fn alert_beep() {
     play(&[(880, 60), (0, 40), (880, 60)]);
 }

@@ -34,6 +34,14 @@ pub enum FsError {
     BadName,
 }
 
+/// Files that hold sign-in data: saved on the disk like the others, but no app,
+/// shell command or web page can list, read, change or delete them.
+const SYSTEM: [&str; 2] = [".login", ".face"];
+
+fn is_system(name: &str) -> bool {
+    SYSTEM.contains(&name)
+}
+
 fn now() -> u64 {
     crate::interrupts::ticks()
 }
@@ -82,17 +90,33 @@ pub fn init() {
 
 /// (name, size) of every file.
 pub fn list() -> Vec<(String, usize)> {
-    FILES.lock().iter().map(|f| (f.name.clone(), f.data.len())).collect()
+    FILES.lock().iter().filter(|f| !is_system(&f.name)).map(|f| (f.name.clone(), f.data.len())).collect()
 }
 
 pub fn read(name: &str) -> Result<Vec<u8>, FsError> {
+    if is_system(name) {
+        return Err(FsError::NotFound);
+    }
+    read_system(name)
+}
+
+pub fn read_system(name: &str) -> Result<Vec<u8>, FsError> {
     FILES.lock().iter().find(|f| f.name == name).map(|f| f.data.clone()).ok_or(FsError::NotFound)
 }
 
 pub fn write(name: &str, data: &[u8]) -> Result<(), FsError> {
-    if !valid(name) {
+    if !valid(name) || is_system(name) {
         return Err(FsError::BadName);
     }
+    put(name, data);
+    Ok(())
+}
+
+pub fn write_system(name: &str, data: &[u8]) {
+    put(name, data);
+}
+
+fn put(name: &str, data: &[u8]) {
     let mut files = FILES.lock();
     match files.iter_mut().find(|f| f.name == name) {
         Some(f) => {
@@ -103,7 +127,6 @@ pub fn write(name: &str, data: &[u8]) -> Result<(), FsError> {
         None => files.push(File { name: String::from(name), data: Vec::from(data), modified: now(), builtin: false }),
     }
     touch();
-    Ok(())
 }
 
 pub fn append(name: &str, data: &[u8]) -> Result<(), FsError> {
@@ -113,6 +136,17 @@ pub fn append(name: &str, data: &[u8]) -> Result<(), FsError> {
 }
 
 pub fn remove(name: &str) -> Result<(), FsError> {
+    if is_system(name) {
+        return Err(FsError::NotFound);
+    }
+    delete(name)
+}
+
+pub fn remove_system(name: &str) {
+    let _ = delete(name);
+}
+
+fn delete(name: &str) -> Result<(), FsError> {
     let mut files = FILES.lock();
     let before = files.len();
     files.retain(|f| f.name != name);
@@ -134,6 +168,14 @@ pub fn save_to_disk() -> Result<(usize, usize), &'static str> {
     if crate::ata::sectors() == 0 {
         return Err("no data disk (start Ferrum with Ferrum.bat to get one)");
     }
+    // one save at a time: autosave and a shutdown may want to write together
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _one = loop {
+        match SAVING.try_lock() {
+            Some(g) => break g,
+            None => crate::task::sleep_ms(5),
+        }
+    };
     // copy what to save, so the file list is not locked during slow disk writes
     let files: Vec<(String, Vec<u8>, u64)> =
         FILES.lock().iter().filter(|f| !f.builtin).map(|f| (f.name.clone(), f.data.clone(), f.modified)).collect();
@@ -206,5 +248,5 @@ pub fn on_disk() -> bool {
 }
 
 pub fn total_bytes() -> usize {
-    FILES.lock().iter().map(|f| f.data.len()).sum()
+    FILES.lock().iter().filter(|f| !is_system(&f.name)).map(|f| f.data.len()).sum()
 }

@@ -62,6 +62,8 @@ mod time;
 mod ui;
 mod userprog;
 mod elf;
+mod face;
+mod face_match;
 mod xray;
 
 use bootloader_api::config::{BootloaderConfig, Mapping};
@@ -172,6 +174,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     } else {
         let n = fs::load_from_disk();
         step_ok("FerrumFS", format_args!("ATA data disk {} MB, {} saved files loaded", disk / 2048, n));
+        security::load_login();
+        face::load();
     }
     boot_screen::progress(&layout, 55, 75);
 
@@ -230,6 +234,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         task::spawn_kernel("weatherd", 4, apps_daily::weather_daemon);
         task::spawn_kernel("httpd", 5, httpd::daemon);
         task::spawn_kernel("chatd", 4, apps_chat::daemon);
+        task::spawn_kernel("faced", 5, face::daemon);
         if usb::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
             task::spawn_kernel("usbd", 9, usb::daemon);
         }

@@ -8,7 +8,8 @@ use crate::desktop::{self, AppKind};
 use crate::font::{self, Weight};
 use crate::gfx::{Color, FontSize};
 use crate::keyboard::Key;
-use crate::{allocator, fs, memory, mouse, task, time, ui};
+use crate::apps_net::Field;
+use crate::{allocator, face, fs, memory, mouse, security, task, time, ui};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -513,25 +514,211 @@ pub struct Settings {
     /// thumbnails of the backgrounds, painted on first use
     previews: Vec<Canvas>,
     note: String,
+    /// 0 = General, 1 = Sign-in
+    page: usize,
+    /// current, new and repeated password
+    fields: [Field; 3],
 }
+
+const PAGES: [&str; 2] = ["General", "Sign-in"];
+/// height of the row with the page names
+const PAGE_BAR: isize = 48;
+/// left edge of the face column on the Sign-in page
+const FACE_X: isize = 430;
 
 const POLICIES: [(task::Policy, &str); 2] =
     [(task::Policy::RoundRobin, "Round Robin"), (task::Policy::Priority, "Priority")];
 
 impl Settings {
     pub fn new() -> Self {
-        Settings { previews: Vec::new(), note: String::new() }
+        let field = || Field { text: String::new(), focused: false };
+        Settings { previews: Vec::new(), note: String::new(), page: 0, fields: [field(), field(), field()] }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.page == 1 && face::mode() == face::Mode::Enroll
+    }
+
+    fn page_rect(i: usize) -> (isize, isize, usize, usize) {
+        (20 + i as isize * 112, 9, 104, 32)
+    }
+
+    fn field_y(i: usize) -> isize {
+        PAGE_BAR + 104 + i as isize * 70
+    }
+
+    /// The buttons that make sense right now on the Sign-in page.
+    fn sign_buttons(&self) -> Vec<(isize, isize, usize, &'static str)> {
+        let (pw, y, fy) = (security::has_password(), PAGE_BAR + 316, PAGE_BAR + 372);
+        let mut v = alloc::vec![(28, y, 160, if pw { "Change password" } else { "Set password" })];
+        if pw {
+            v.push((200, y, 160, "Remove password"));
+            if face::mode() == face::Mode::Enroll {
+                v.push((FACE_X, fy, 160, "Cancel"));
+            } else {
+                v.push((FACE_X, fy, 160, if face::has_face() { "Save face again" } else { "Add face" }));
+                if face::has_face() {
+                    v.push((FACE_X + 172, fy, 160, "Remove face"));
+                }
+            }
+        }
+        v
+    }
+
+    /// Changing how you sign in needs the current password, if there is one.
+    fn allowed(&mut self) -> bool {
+        if !security::has_password() {
+            return true;
+        }
+        if self.fields[0].text.is_empty() {
+            self.note = String::from("Type your current password first");
+            return false;
+        }
+        let ok = security::check_password(&self.fields[0].text);
+        self.fields[0].text.clear();
+        if !ok {
+            let left = security::lockout_ms();
+            self.note = if left > 0 {
+                alloc::format!("Too many wrong passwords. Wait {} s.", left.div_ceil(1000))
+            } else {
+                String::from("The current password is not correct")
+            };
+        }
+        ok
+    }
+
+    fn sign_action(&mut self, what: &str) {
+        match what {
+            "Set password" | "Change password" => {
+                if self.fields[1].text.chars().count() < 4 {
+                    self.note = String::from("The new password needs at least 4 characters");
+                } else if self.fields[1].text != self.fields[2].text {
+                    self.note = String::from("The two new passwords are not the same");
+                } else if self.allowed() {
+                    let (_, verdict) = security::password_strength(&self.fields[1].text);
+                    security::set_password(&self.fields[1].text);
+                    self.fields.iter_mut().for_each(|f| f.text.clear());
+                    self.note = alloc::format!("Password saved (strength: {verdict}). Lock the screen with F12.");
+                }
+            }
+            "Remove password" => {
+                if self.allowed() {
+                    security::set_password("");
+                    self.note = String::from("Password and saved face removed");
+                }
+            }
+            "Add face" | "Save face again" => {
+                if self.allowed() {
+                    self.note.clear();
+                    face::start(face::Mode::Enroll);
+                }
+            }
+            "Remove face" => {
+                if self.allowed() {
+                    face::forget();
+                    self.note = String::from("Saved face removed");
+                }
+            }
+            _ => face::stop(""),
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key) {
+        if self.page != 1 {
+            return;
+        }
+        let first = if security::has_password() { 0 } else { 1 };
+        let cur = self.fields.iter().position(|f| f.focused);
+        if key == Key::Tab {
+            let next = cur.map_or(first, |i| if i == 2 { first } else { i + 1 });
+            for (i, f) in self.fields.iter_mut().enumerate() {
+                f.focused = i == next;
+            }
+        } else if let Some(i) = cur {
+            if self.fields[i].key(key) {
+                self.sign_action(if first == 0 { "Change password" } else { "Set password" });
+            }
+        }
+    }
+
+    fn render_sign_in(&mut self, c: &mut Canvas) {
+        let pw = security::has_password();
+        let top = PAGE_BAR;
+        font::draw(c, 28, top + 18, "Password", 19, Weight::Semibold, ui::WHITE);
+        let state = if pw { "The lock screen asks for your password." } else { "No password: anyone can open this Ferrum." };
+        font::draw(c, 28, top + 48, state, 13, Weight::Regular, MUTED);
+        for (i, label) in ["Current password", "New password", "New password again"].iter().enumerate() {
+            if i == 0 && !pw {
+                continue;
+            }
+            let y = Self::field_y(i);
+            font::draw(c, 28, y - 22, label, 13, Weight::Regular, Color::hex(0xd8dbe3));
+            let dots = Field { text: "*".repeat(self.fields[i].text.chars().count()), focused: self.fields[i].focused };
+            dots.draw(c, 28, y, 332, 36, "", None);
+        }
+
+        c.fill_rect(FACE_X - 36, top + 20, 1, 440, ui::LINE);
+        font::draw(c, FACE_X, top + 18, "Face", 19, Weight::Semibold, ui::WHITE);
+        let enrolling = face::mode() == face::Mode::Enroll;
+        let state = if !pw { "Set a password first." } else if face::has_face() { "Your face can unlock the screen." } else { "No face saved." };
+        font::draw(c, FACE_X, top + 48, state, 13, Weight::Regular, MUTED);
+        let (cx, cy) = (FACE_X + 166, top + 186);
+        if !(enrolling && face::draw(c, cx, cy, 96)) {
+            c.disc(cx, cy, 96, Color::hex(0x252a36), 255);
+            // a simple head and shoulders
+            c.disc(cx, cy - 18, 30, Color::hex(0x4a5063), 255);
+            c.rrect(cx - 46, cy + 22, 92, 44, 22, Color::hex(0x4a5063), 255);
+        }
+        let pct = if enrolling { face::progress() } else if face::has_face() { 100 } else { 0 };
+        ui::ring(c, cx, cy, 104, 5, pct, ui::accent(), Color::hex(0x2f3542));
+        for (i, l) in font::wrap(&face::message(), 13, Weight::Regular, 340).iter().take(2).enumerate() {
+            font::draw(c, FACE_X, top + 318 + i as isize * 19, l, 13, Weight::Regular, ui::WHITE);
+        }
+        let about = "Face sign-in is for convenience: a good photo of you may fool it. Your password is the real lock. \
+                     The face is stored as numbers on this PC, not as a picture.";
+        for (i, l) in font::wrap(about, 13, Weight::Regular, 340).iter().enumerate() {
+            font::draw(c, FACE_X, top + 420 + i as isize * 19, l, 13, Weight::Regular, MUTED);
+        }
+        for (x, y, w, label) in self.sign_buttons() {
+            let (bg, fg) = if label.starts_with("Remove") || label == "Cancel" {
+                (Color::hex(0x252a36), ui::WHITE)
+            } else {
+                (ui::accent(), DARK_INK)
+            };
+            ui::button(c, x, y, w, 36, label, bg, fg);
+        }
     }
 
     fn swatch_rect(i: usize) -> (isize, isize, usize, usize) {
-        (28 + (i % 4) as isize * 190, 64 + (i / 4) as isize * 138, 174, 124)
+        (28 + (i % 4) as isize * 190, PAGE_BAR + 64 + (i / 4) as isize * 138, 174, 124)
     }
 
     fn sched_rect(i: usize) -> (isize, isize, usize, usize) {
-        (28 + i as isize * 190, 384, 174, 40)
+        (28 + i as isize * 190, PAGE_BAR + 384, 174, 40)
     }
 
     pub fn on_click(&mut self, x: isize, y: isize) {
+        for i in 0..PAGES.len() {
+            let (bx, by, bw, bh) = Self::page_rect(i);
+            if ui::inside(x, y, bx, by, bw, bh) {
+                self.page = i;
+                self.note.clear();
+                if i == 0 && face::mode() == face::Mode::Enroll {
+                    face::stop("");
+                }
+                return;
+            }
+        }
+        if self.page == 1 {
+            for i in 0..3 {
+                self.fields[i].focused = (i > 0 || security::has_password()) && ui::inside(x, y, 28, Self::field_y(i), 332, 36);
+            }
+            let hit = self.sign_buttons().into_iter().find(|b| ui::inside(x, y, b.0, b.1, b.2, 36));
+            if let Some((_, _, _, what)) = hit {
+                self.sign_action(what);
+            }
+            return;
+        }
         for i in 0..ui::THEMES.len() {
             let (sx, sy, sw, sh) = Self::swatch_rect(i);
             if ui::inside(x, y, sx, sy, sw, sh) {
@@ -552,7 +739,21 @@ impl Settings {
 
     pub fn render(&mut self, c: &mut Canvas) {
         c.fill(BG);
-        font::draw(c, 28, 22, "Background", 19, Weight::Semibold, ui::WHITE);
+        for (i, name) in PAGES.iter().enumerate() {
+            let (x, y, w, h) = Self::page_rect(i);
+            let on = i == self.page;
+            if on || ui::hovered(x, y, w, h) {
+                c.rrect(x, y, w, h, 8, Color::hex(0x2a303d), 255);
+            }
+            font::centered(c, x, w, y + 7, name, 14, if on { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
+        }
+        c.fill_rect(0, PAGE_BAR - 1, c.w, 1, ui::LINE);
+        if self.page == 1 {
+            self.render_sign_in(c);
+            self.draw_note(c);
+            return;
+        }
+        font::draw(c, 28, PAGE_BAR + 22, "Background", 19, Weight::Semibold, ui::WHITE);
         if self.previews.is_empty() {
             self.previews = ui::THEMES
                 .iter()
@@ -579,7 +780,7 @@ impl Settings {
             font::centered(c, x, w, y + h as isize - 20, t.name, 13, weight, ui::WHITE);
         }
 
-        font::draw(c, 28, 346, "CPU scheduler", 19, Weight::Semibold, ui::WHITE);
+        font::draw(c, 28, PAGE_BAR + 346, "CPU scheduler", 19, Weight::Semibold, ui::WHITE);
         let cur = task::with(|s| s.policy);
         for (i, (p, label)) in POLICIES.iter().enumerate() {
             let (x, y, w, h) = Self::sched_rect(i);
@@ -587,7 +788,7 @@ impl Settings {
             ui::button(c, x, y, w, h, label, bg, fg);
         }
 
-        font::draw(c, 28, 448, "System", 19, Weight::Semibold, ui::WHITE);
+        font::draw(c, 28, PAGE_BAR + 448, "System", 19, Weight::Semibold, ui::WHITE);
         let st = memory::stats();
         let (hu, ht) = allocator::usage();
         let lines = [
@@ -597,11 +798,24 @@ impl Settings {
             alloc::format!("CPU    {} MHz (measured with the TSC)", time::tsc_hz() / 1_000_000),
         ];
         for (i, l) in lines.iter().enumerate() {
-            c.text(28, 482 + i as isize * 21, l, SMALL, false, Color::hex(0xd8dbe3));
+            c.text(28, PAGE_BAR + 482 + i as isize * 21, l, SMALL, false, Color::hex(0xd8dbe3));
         }
+        self.draw_note(c);
+    }
+
+    fn draw_note(&self, c: &mut Canvas) {
         if !self.note.is_empty() {
             c.rrect(24, c.h as isize - 40, c.w - 48, 28, 8, ui::accent(), 40);
             c.text(36, c.h as isize - 34, &self.note, SMALL, false, ui::WHITE);
+        }
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        // closing the window while a face is being saved switches the camera off
+        if face::mode() == face::Mode::Enroll {
+            face::stop("");
         }
     }
 }

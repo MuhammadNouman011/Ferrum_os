@@ -352,7 +352,7 @@ fn help() {
     section("Cyber security");
     item("firewall [...]", "on/off, block <ip|host>, blockport <n>, allow, clear");
     item("audit / seclog", "security score / audit log");
-    item("passwd <pw>", "set the lock screen password (lock: F12)");
+    item("passwd <new>", "set the lock screen password (change: passwd <old> <new>)");
     item("pwcheck <pw>", "password strength and time to crack");
     item("sha256 <text>", "hash text;  hash <file> for a file");
     item("encrypt <f> <pw>", "ChaCha20 file encryption (decrypt <f.enc> <pw>)");
@@ -833,21 +833,11 @@ fn kernel_panic(args: &[&str]) {
 }
 
 fn reboot() {
-    let _ = fs::save_to_disk();
-    tprintln!("rebooting...");
-    task::sleep_ms(300);
-    // SAFETY: 0xFE to the PS/2 controller pulses the CPU reset line.
-    unsafe { x86_64::instructions::port::Port::<u8>::new(0x64).write(0xFE) };
+    tprintln!("restarting...");
+    crate::desktop::request_power(true);
 }
 
 fn shutdown() {
-    let _ = fs::save_to_disk();
-    tprintln!("powering off...");
-    task::sleep_ms(300);
-    // SAFETY: ACPI power-off ports used by QEMU (and Bochs/older QEMU).
-    unsafe {
-        x86_64::instructions::port::Port::<u16>::new(0x604).write(0x2000);
-        x86_64::instructions::port::Port::<u16>::new(0xB004).write(0x2000);
-    }
-    tcolor!(palette::WARN, "this machine does not support software power-off; you can switch it off now.\n");
+    tprintln!("shutting down...");
+    crate::desktop::request_power(false);
 }

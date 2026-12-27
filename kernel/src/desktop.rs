@@ -84,6 +84,13 @@ pub fn request_lock() {
     LOCK_REQUEST.store(true, Ordering::Relaxed);
 }
 
+/// 1 = shut down, 2 = restart: the desktop shows the screen for it and does it
+static POWER_REQUEST: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+pub fn request_power(restart: bool) {
+    POWER_REQUEST.store(if restart { 2 } else { 1 }, Ordering::Relaxed);
+}
+
 /// Friendly (non-alarm) notifications from anywhere in the kernel.
 static NOTES: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
 
@@ -296,9 +303,9 @@ const POWER: [(&str, Power); 4] = [
     ("Restart", Power::Reboot),
     ("Shut down", Power::Shutdown),
 ];
-const LAUNCH_W: usize = 680;
+const LAUNCH_W: usize = 784;
 const LAUNCH_H: usize = 560;
-const LAUNCH_COLS: usize = 6;
+const LAUNCH_COLS: usize = 7;
 const CELL_W: usize = 104;
 const CELL_H: usize = 108;
 /// the start menu's account and power row
@@ -332,6 +339,9 @@ pub struct Desktop {
     /// password typed at the lock screen
     lock_input: String,
     lock_error_until: u64,
+    /// when the screen was locked, and whether the camera has looked since then
+    lock_at: u64,
+    face_tried: bool,
     /// text typed into the launcher's search field
     query: String,
     /// wallpaper + widgets, rebuilt at most once a second
@@ -423,6 +433,8 @@ pub fn run() {
         cascade: 0,
         lock_input: String::new(),
         lock_error_until: 0,
+        lock_at: interrupts::ticks(),
+        face_tried: false,
         query: String::new(),
         bg: Canvas::new(w, h, palette::BG_TOP),
         bg_key: u64::MAX,
@@ -464,6 +476,11 @@ pub fn run() {
         if LOCK_REQUEST.swap(false, Ordering::Relaxed) {
             d.lock();
         }
+        match POWER_REQUEST.swap(0, Ordering::Relaxed) {
+            0 => {}
+            r => d.power(r == 2),
+        }
+        d.face_unlock(moved || keys != last_keys);
         let mut dirty = keys != last_keys || core::mem::take(&mut d.acted) || !d.toasts.is_empty();
         if let Some(kind) = OPEN_REQUEST.lock().take() {
             if !d.locked {
@@ -596,7 +613,58 @@ impl Desktop {
         self.locked = true;
         self.launcher_open = false;
         self.lock_input.clear();
+        self.lock_at = interrupts::ticks();
+        self.face_tried = false;
+        crate::face::stop("");
         crate::security::log(crate::security::Level::Info, "Screen locked");
+    }
+
+    /// Face sign-in. The camera starts at the first key or mouse movement a moment
+    /// after locking, so locking the screen does not unlock it again by itself.
+    fn face_unlock(&mut self, input: bool) {
+        use crate::face;
+        if !self.locked {
+            return;
+        }
+        if face::take_unlocked() {
+            self.locked = false;
+            self.lock_input.clear();
+            self.acted = true;
+        } else if input && !self.face_tried && interrupts::ticks() - self.lock_at > 1500 && face::has_face() && crate::security::has_password() {
+            self.face_tried = true;
+            face::start(face::Mode::Unlock);
+        }
+    }
+
+    /// Shows the shutdown screen, saves the files, then switches off or restarts.
+    fn power(&mut self, restart: bool) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        BUSY.store(true, Ordering::Relaxed);
+        crate::face::stop("");
+        task::spawn_kernel("poweroff", 8, || {
+            let _ = crate::fs::save_to_disk();
+            crate::sound::shutdown_chime();
+            BUSY.store(false, Ordering::Relaxed);
+        });
+        let text = if restart { "Restarting" } else { "Shutting down" };
+        crate::boot_screen::farewell(&mut self.screen, text, || BUSY.load(Ordering::Relaxed));
+        crate::serial_println!("power: {text}");
+        // SAFETY: the keyboard controller's reset line, and the ACPI power-off
+        // ports of QEMU and Bochs.
+        unsafe {
+            use x86_64::instructions::port::Port;
+            if restart {
+                Port::<u8>::new(0x64).write(0xFE);
+            } else {
+                Port::<u16>::new(0x604).write(0x2000);
+                Port::<u16>::new(0xB004).write(0x2000);
+            }
+        }
+        task::sleep_ms(500);
+        crate::boot_screen::safe_to_turn_off(&mut self.screen);
+        loop {
+            task::sleep_ms(1000);
+        }
     }
 
     /// Fills the space between the top bar and the dock, or restores.
@@ -655,6 +723,7 @@ impl Desktop {
             Key::Enter => {
                 if crate::security::check_password(&self.lock_input) {
                     self.locked = false;
+                    crate::face::stop("");
                 } else {
                     self.lock_error_until = interrupts::ticks() + 1500;
                 }
@@ -830,6 +899,13 @@ impl Desktop {
         if self.locked {
             if !crate::security::has_password() {
                 self.locked = false;
+            } else if crate::face::has_face() && crate::face::mode() == crate::face::Mode::Off {
+                // a click on the account picture looks again
+                let (ax, ay) = (self.w as isize / 2, self.h as isize * 62 / 100);
+                if ui::inside(mx, my, ax - 60, ay - 60, 120, 120) {
+                    self.face_tried = true;
+                    crate::face::start(crate::face::Mode::Unlock);
+                }
             }
             return;
         }
@@ -993,7 +1069,7 @@ impl Desktop {
         }
         for (i, kind) in self.launcher_apps().iter().enumerate() {
             let (ix, iy) = launcher_cell(x, y, i);
-            if ui::inside(mx, my, ix, iy, 110, 96) {
+            if ui::inside(mx, my, ix, iy, CELL_W, CELL_H) {
                 self.query.clear();
                 self.open(*kind);
                 return;
@@ -1373,10 +1449,20 @@ impl Desktop {
 
         // the account
         let (ax, ay) = (w as isize / 2, h as isize * 62 / 100);
-        s.disc(ax, ay, 58, ui::WHITE, 40);
-        s.disc(ax, ay, 54, ui::accent(), 255);
-        let fw = font::width("Fe", 40, Weight::Semibold) as isize;
-        font::draw(s, ax - fw / 2, ay - 27, "Fe", 40, Weight::Semibold, Color::hex(0x1a1208));
+        let scanning = crate::face::mode() == crate::face::Mode::Unlock;
+        if scanning && crate::face::draw(s, ax, ay - 30, 88) {
+            // the camera picture with a light running around it
+            ui::ring(s, ax, ay - 30, 94, 4, 0, ui::accent(), Color::hex(0x5a5f6a));
+            for i in 0..14u64 {
+                let a = (now % 1600) as f32 / 1600.0 * 2.0 * core::f32::consts::PI - i as f32 * 0.05;
+                s.disc(ax + (ui::sin(a) * 92.0) as isize, ay - 30 - (ui::cos(a) * 92.0) as isize, 3, ui::accent(), (255 - i * 16) as u8);
+            }
+        } else {
+            s.disc(ax, ay, 58, ui::WHITE, 40);
+            s.disc(ax, ay, 54, ui::accent(), 255);
+            let fw = font::width("Fe", 40, Weight::Semibold) as isize;
+            font::draw(s, ax - fw / 2, ay - 27, "Fe", 40, Weight::Semibold, Color::hex(0x1a1208));
+        }
         let name = "root";
         let nw = font::width(name, 26, Weight::Semibold) as isize;
         font::draw(s, ax - nw / 2, ay + 70, name, 26, Weight::Semibold, ui::WHITE);
@@ -1399,9 +1485,20 @@ impl Desktop {
             for i in 0..dots {
                 s.disc(fx + 20 + i as isize * 14, fy + 20, 4, ui::WHITE, 255);
             }
-            let msg = if err { "The password is incorrect. Try again." } else { "Press Enter to sign in" };
-            let mw = font::width(msg, 14, Weight::Regular) as isize;
-            font::draw(s, (w as isize - mw) / 2, fy + 56, msg, 14, Weight::Regular, if err { Color::hex(0xff9b9b) } else { Color::hex(0xc9ccd4) });
+            let pause = crate::security::lockout_ms();
+            let face = crate::face::message();
+            let msg = if pause > 0 {
+                alloc::format!("Too many wrong passwords. Wait {} s.", pause.div_ceil(1000))
+            } else if err {
+                String::from("The password is incorrect. Try again.")
+            } else if !face.is_empty() {
+                face
+            } else {
+                String::from("Press Enter to sign in")
+            };
+            let err = err || pause > 0;
+            let mw = font::width(&msg, 14, Weight::Regular) as isize;
+            font::draw(s, (w as isize - mw) / 2, fy + 56, &msg, 14, Weight::Regular, if err { Color::hex(0xff9b9b) } else { Color::hex(0xc9ccd4) });
         } else {
             let (bw, bh) = (180usize, 40usize);
             let bx = (w as isize - bw as isize) / 2;
@@ -1544,7 +1641,7 @@ impl Desktop {
             }
             let pad = (SLOT - ICON) as isize / 2;
             if i == 0 {
-                draw_start_glyph(s, sx + SLOT as isize / 2, dy + 4 + SLOT as isize / 2, launcher);
+                ui::icon(s, sx + pad, dy + 4 + pad, ICON, Icon::About); // the Fe mark is the start button
             } else {
                 ui::icon(s, sx + pad, dy + 4 + pad, ICON, apps[i - 1].icon());
             }
@@ -1888,18 +1985,6 @@ fn flyout(s: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize) {
     s.shadow(x, y + 4, w, h, r, 20, 120);
     s.rrect(x, y, w, h, r, ui::FLYOUT, 255);
     s.rrect_outline(x, y, w, h, r, ui::WHITE, 26);
-}
-
-/// The start button: four rounded squares, lit in the accent colour.
-fn draw_start_glyph(s: &mut Canvas, cx: isize, cy: isize, open: bool) {
-    let k = 11usize;
-    let g = 3isize;
-    let col = if open { ui::accent().mix(ui::WHITE, 40) } else { ui::accent() };
-    for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-        let x = cx + dx * (k as isize + g) + if dx == 0 { g / 2 } else { -g / 2 };
-        let y = cy + dy * (k as isize + g) + if dy == 0 { g / 2 } else { -g / 2 };
-        s.rrect(x, y, k, k, 2, col, 255);
-    }
 }
 
 fn launcher_cell(x: isize, y: isize, i: usize) -> (isize, isize) {

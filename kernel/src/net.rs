@@ -841,8 +841,10 @@ pub const GATEWAY_PORT: u16 = 8090;
 
 fn http_once(target_ip: [u8; 4], port: u16, host_header: &str, path: &str, progress: &dyn Fn(usize)) -> Result<(u16, Vec<(String, String)>, Vec<u8>), NetError> {
     let conn = TcpConn::connect(target_ip, port, 6000)?;
+    // web pages on the host cannot add this header, so they cannot use the camera
+    let own = if target_ip == GATEWAY && port == GATEWAY_PORT { "X-Ferrum: 1\r\n" } else { "" };
     let req = alloc::format!(
-        "GET {path} HTTP/1.0\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (Ferrum OS; x86_64) FerrumBrowser/2.0\r\nAccept: text/html,text/plain,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.0\r\nHost: {host_header}\r\n{own}User-Agent: Mozilla/5.0 (Ferrum OS; x86_64) FerrumBrowser/2.0\r\nAccept: text/html,text/plain,*/*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
     );
     conn.send_all(req.as_bytes())?;
     let raw = conn.read_to_end(4 << 20, 30_000, progress)?; // the gateway may take a while on big sites

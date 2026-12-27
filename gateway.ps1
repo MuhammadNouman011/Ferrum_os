@@ -85,6 +85,9 @@ function Ask-AI([string]$q, [string]$ctx) {
 # full web pages through a headless Edge/Chrome (see gateway-browser.ps1)
 . (Join-Path $PSScriptRoot "gateway-browser.ps1")
 Stop-RbBrowser
+# webcam pictures for face sign-in (see gateway-camera.ps1)
+. (Join-Path $PSScriptRoot "gateway-camera.ps1")
+Stop-OldCamera
 
 try {
 while ($listener.IsListening) {
@@ -95,6 +98,16 @@ while ($listener.IsListening) {
         } catch {
             Write-Host "  page renderer: $($_.Exception.Message)" -ForegroundColor Red
             try { Send-Text $ctx 503 "text/plain" ("Renderer error: " + $_.Exception.Message) $null } catch {}
+        }
+        continue
+    }
+    if ($ctx.Request.Url.AbsolutePath.StartsWith("/cam/")) {
+        try {
+            Invoke-CamRequest $ctx
+        } catch {
+            $why = $_.Exception.GetBaseException().Message
+            Write-Host "  camera: $why" -ForegroundColor Red
+            try { Send-Text $ctx 503 "text/plain" $why $null } catch {}
         }
         continue
     }
@@ -182,4 +195,5 @@ while ($listener.IsListening) {
 }
 } finally {
     Stop-RbBrowser
+    Stop-Camera
 }

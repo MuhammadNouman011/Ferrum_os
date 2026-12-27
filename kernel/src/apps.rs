@@ -32,7 +32,7 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Music => (900, 600),
         AppKind::Chat => (760, 600),
         AppKind::Weather => (820, 560),
-        AppKind::Settings => (800, 620),
+        AppKind::Settings => (800, 668),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
@@ -111,6 +111,7 @@ impl App {
             App::Music(m) => m.is_busy(),
             App::Chat(m) => m.is_busy(),
             App::Weather(w) => w.is_busy(),
+            App::Settings(s) => s.is_busy(),
             _ => false,
         }
     }
@@ -158,6 +159,7 @@ impl App {
             App::Music(m) => m.on_key(key),
             App::Chat(m) => m.on_key(key),
             App::Weather(w) => w.on_key(key),
+            App::Settings(s) => s.on_key(key),
             App::Calculator(k) => k.on_key(key),
             App::Files(f) => f.on_key(key),
             App::Browser(b) => b.on_key(key),
