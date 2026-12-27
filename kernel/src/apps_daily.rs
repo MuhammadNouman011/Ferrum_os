@@ -504,7 +504,7 @@ fn sky(code: u32, day: bool) -> (&'static str, Icon, u32, u32) {
     let (words, icon, c) = match code {
         0 => ("Clear sky", if day { Icon::Sun } else { Icon::Moon }, clear),
         1 => ("Mostly clear", if day { Icon::Sun } else { Icon::Moon }, clear),
-        2 => ("Partly cloudy", if day { Icon::Weather } else { Icon::Cloud }, clear),
+        2 => ("Partly cloudy", if day { Icon::PartlyCloudy } else { Icon::Cloud }, clear),
         3 => ("Cloudy", Icon::Cloud, grey),
         45 | 48 => ("Fog", Icon::Fog, grey),
         51..=57 => ("Drizzle", Icon::Rain, wet),
