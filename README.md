@@ -20,7 +20,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 ## Highlights
 
-- **A fluent boot animation:** the Fe logo fades in over a spinning loader, then the lock screen fades up (BIOS or UEFI)
+- **An atom that boots:** iron has 26 electrons. While the kernel starts they leave the glowing core and fill the shells (2, 8, 14, 2), and the last one arrives when everything is ready; on shutdown they fall back and the iron cools (BIOS or UEFI)
 - **Preemptive multitasking** with live-switchable Round Robin and Priority (with aging) schedulers
 - **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
 - **A page table per process and an ELF loader:** `run primes.elf` loads a 64-bit ELF file from FerrumFS into a fresh address space; `vmmap <pid>` shows that process's pages, and two copies of `whereami.elf` show the same addresses backed by different memory
@@ -29,8 +29,13 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a lock screen with a password and face sign-in, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
-- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, one family of icons in the colours of heated steel, desktop shortcuts (double-click to open), a Windows-style taskbar (pinned apps, open apps after them, CPU and memory meters) with a search box and a start menu, a compositing window manager, windows that snap to half the screen, right-click menu, notifications and 17 apps. The desktop starts clean; the terminal opens when you ask for it
-- **Eight backgrounds:** five scenic wallpapers (Dunes, Mountain lake, Northern lights, Lavender, Silk) and three painted themes (Ember, Ocean, Aurora), switched in Settings or from the right-click menu
+- **A periodic table instead of a start menu (Ferrum view):** Ferrum is iron, element 26, so its home screen is a table of 40 elements: every app, game and OS Lab experiment. Type a symbol, a number or a name and press Enter (`te` opens the Terminal); running apps glow like hot iron, and pointing at a tile tells what it does and what it is doing right now. The clock and the weather sit in the gap that every periodic table has
+- **Three desktops in one:** choose in Settings > View how the system looks and works. **Windows style** (the default) has a taskbar, a start menu and desktop icons, **Ferrum** has the table of elements and a slim rail, **Mac style** has a menu bar, a dock that grows under the mouse and round window buttons. It switches at once, open windows stay open, and the choice is kept after a restart
+- **Compounds:** join elements with a plus and they open side by side: `te+no` is Terminal and Notes, `bk+mo` runs the Banker's algorithm next to the System Monitor
+- **A desktop of its own:** a tile grows into its window, windows carry a coloured tab instead of a full title bar, a slim rail on the left holds the open windows, status and time, and panels show the blurred background. IBM Plex type, a compositing window manager, windows that snap to half the screen, Alt+Tab, notifications and 19 apps
+- **Sixteen backgrounds:** eight photographs by NASA of iron-rich ground (dunes on Mars, the Sahara) and a sunrise from the space station, five drawn landscapes and three painted themes, with an optional slideshow
+- **Settings that stay:** background, accent colour, light mode, brightness, night light, sound, terminal, automatic lock, scheduler; all kept on the data disk
+- **A real terminal:** IBM Plex Mono, seven colour schemes, 2000 lines of scrollback, a line editor with live colouring, history suggestions and Tab completion
 - **Games:** one app with ten games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable), Memory Match, Ingot Merge (slide and join tiles), Sudoku, Deep Mine (find the safe cells) and Chess against the computer (full rules, three levels)
 - **Clock:** an analog clock with a month calendar, a stopwatch with laps and a timer that rings even when the app is closed
 - **Weather:** current weather and a 7-day forecast for any city, from Open-Meteo, plus a weather card on the desktop
@@ -40,18 +45,27 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Music:** an AC97 sound card driver written from scratch (DMA ring of 32 buffers) and a Music app that plays built-in songs from a small synthesizer and 16-bit `.wav` files
 - **Chat between Ferrums:** run `Ferrum.bat` twice and open Chat in both; a browser on the host can join at `http://localhost:8090/chat` (the gateway keeps the room)
 - **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
-- **Light mode:** Quick settings or `theme light` turns windows, the taskbar, Start and Quick settings light; the pixels' lightness is flipped while hue and icons keep their colours
-- **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, light mode, do not disturb, sound, brightness, screenshot), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
-- **Shutdown screen:** Shut down and Restart fade to the Fe mark and a spinner while your files are saved, then power off or start again
+- **Light mode:** Quick settings or `theme light` turns windows, the rail and Quick settings light; the pixels' lightness is flipped while hue and icons keep their colours
+- **More on the desktop:** Alt+Tab, Quick settings (firewall, night light, light mode, do not disturb, sound, brightness, screenshot), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
+- **Welcome and shutdown music:** struck bars over a soft chord, computed by the kernel from a list of notes and played by its own sound card driver
+- **Shutdown screen:** Shut down and Restart fade to the atom losing its electrons while your files are saved, then power off or start again
 - **Shell pipes:** `ps | grep shell`, `help | wc`, `ls > list.txt`
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
 
 ## Screenshots
 
+| ![Windows style](docs/screenshots/view-windows.png) | ![Mac style](docs/screenshots/view-mac.png) |
+|---|---|
+| **Windows style:** taskbar, start menu, desktop icons | **Mac style:** menu bar and dock |
+| ![Choosing a view](docs/screenshots/view-settings.png) | ![Mac style, all apps](docs/screenshots/view-mac-apps.png) |
+| **Settings > View:** pick one, it changes at once | **All apps** in Mac style |
+
 | ![Games](docs/screenshots/games.png) | ![Comet Run](docs/screenshots/comet.png) |
 |---|---|
 | **Games**: ten games in one app | **Comet Run**, a space shooter |
+| ![Compound](docs/screenshots/compound.png) | ![Element details](docs/screenshots/details.png) |
+| **A compound:** `bk+mo` opens two side by side | **Pointing at a tile** tells what it does |
 | ![Chess](docs/screenshots/chess.png) | ![Music](docs/screenshots/music.png) |
 | **Chess** against a computer with three levels | **Music** playing through the AC97 driver |
 | ![Chat](docs/screenshots/chat.png) | ![Light mode](docs/screenshots/light.png) |
@@ -62,12 +76,12 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | **Weather** with a 7-day forecast | **Clock** with stopwatch and timer |
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
 | **Ferrum Browser** showing a full web page | **Ferrum AI** explaining an OS topic |
-| ![Settings](docs/screenshots/settings.png) | ![Start menu](docs/screenshots/start.png) |
-| **Settings** with eight backgrounds | **Start menu** with app search |
+| ![Settings](docs/screenshots/settings.png) | ![Searching the table](docs/screenshots/start.png) |
+| **Settings** with sixteen backgrounds | **Searching the table:** `te` finds the Terminal |
 | ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
-| **Boot animation** | **Lock screen** |
+| **Starting up:** the atom of iron fills with electrons | **Lock screen** |
 | ![Sign-in settings](docs/screenshots/signin.png) | ![Shutdown screen](docs/screenshots/shutdown.png) |
 | **Sign-in** with a password and your face | **Shutdown screen** while files are saved |
 | ![Forge Breaker](docs/screenshots/breaker.png) | ![Network](docs/screenshots/network.png) |
@@ -83,7 +97,8 @@ Ferrum.bat window     :: boot in a resizable window
 Ferrum.bat uefi       :: boot with UEFI firmware
 ```
 
-Press any key at the lock screen, and you're on the desktop.
+Press any key at the lock screen, and you're on the desktop. To change its style, open Settings > View or type `view windows`,
+`view mac` or `view ferrum` in the Terminal.
 
 | Shortcut | Action |
 |---|---|
@@ -91,6 +106,8 @@ Press any key at the lock screen, and you're on the desktop.
 | `F2` | X-Ray mode |
 | `F3` | Ferrum Browser |
 | `F4` | Ferrum AI |
+| `F9` | Close the focused window |
+| `F10` | Home: the table of elements, the start menu or all apps |
 | `F11` | Maximise the focused window |
 | `F12` | Lock the screen |
 | `Ctrl+Alt+F` | Leave QEMU full screen |
@@ -152,7 +169,7 @@ flowchart TB
 | Area | What Ferrum does |
 |---|---|
 | Boot | `bootloader` 0.11 enters 64-bit long mode (its BIOS stage is patched to pick a 1920x1080 VESA mode); the kernel measures its own boot time with the TSC, calibrated against the PIT |
-| Graphics | Double-buffered compositor: cached background, dock and top bar layers, cached shadow masks, packed-pixel blending, dirty-row screen updates |
+| Graphics | Double-buffered compositor: cached home screen and blurred background, cached shadow masks, packed-pixel blending, dirty-row screen updates |
 | CPU | GDT and TSS (with a separate double-fault stack), IDT with exception handlers, remapped 8259 PIC, a 1000 Hz timer |
 | Memory | Bitmap physical frame allocator, 4-level page tables, NX protection, a kernel heap sized from RAM, contiguous DMA buffers |
 | Processes | Preemptive context switching from the timer interrupt, process table, sleeping, blocking, priorities, CPU accounting |
@@ -243,7 +260,7 @@ Built-in simulators with colour Gantt charts and comparisons:
 | AI | `ai <question>` |
 | Files | `ls` `cat` `write` `append` `touch` `rm` `save` `disk` |
 | Pipes | `cmd \| grep <word>` `\| head` `\| tail` `\| sort` `\| uniq` `\| wc` `cmd > file` |
-| Desktop | `open <app>` `theme <dunes\|lake\|northern\|lavender\|silk\|ember\|ocean\|aurora>` |
+| Desktop | `open <app>` `theme <light\|dark\|background name>` |
 | Other | `demo` `help` `clear` `echo` `reboot` `shutdown` `panic --yes` |
 
 `Tab` completes command names and the arrow keys recall history.
@@ -278,6 +295,9 @@ kernel/user/       assembly sources of primes.elf, fib.elf, whereami.elf (build.
   apps_chat.rs     Chat app (room kept by gateway.ps1)
   image.rs         BMP and JPEG pictures, screenshots
   ui.rs            themes, wallpapers, icons, drawing helpers
+  elements.rs      the periodic table: what every element is and does
+  term.rs          the terminal: scrollback, colour schemes, drawing
+  prefs.rs         settings kept on the data disk
 kernel/art/        icon atlas and wallpapers (see LICENSE-icons.txt)
 tools/             scripts that make the icon atlas and wallpapers
   shell.rs         command shell
@@ -313,6 +333,8 @@ Ferrum.bat         Windows launcher
 - [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for the terminal font
 - [fontdue](https://github.com/mooman219/fontdue) and [IBM Plex Sans](https://github.com/IBM/plex) (SIL Open Font License) for UI text
 - [zune-jpeg](https://github.com/etemesi254/zune-image) to decode the wallpapers
-- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) and [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT) for the icons
+- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) and [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT) for the symbols and pictures
+- Photographs: NASA, NASA/JPL-Caltech/University of Arizona (public domain); image numbers in kernel/art/LICENSE-icons.txt
+- [IBM Plex](https://github.com/IBM/plex) Sans and Mono (SIL Open Font License)
 - [Open-Meteo](https://open-meteo.com/) for weather data
 - [QEMU](https://www.qemu.org/) for emulation
