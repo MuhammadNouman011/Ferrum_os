@@ -27,9 +27,9 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Kernel shields:** a program that attacks kernel memory, runs a privileged instruction or fork-bombs the system is killed, and the kernel keeps running
 - **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
 - **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
-- **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a password-protected lock screen, and SHA-256, HMAC and ChaCha20 written from scratch
+- **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a lock screen with a password and face sign-in, and SHA-256, HMAC and ChaCha20 written from scratch
 - **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
-- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, Fluent-style colour icons, desktop shortcuts (double-click to open), a Windows-style taskbar (pinned apps, open apps after them, CPU and memory meters) with a search box and a start menu, a compositing window manager, windows that snap to half the screen, right-click menu, notifications and 17 apps. The desktop starts clean; the terminal opens when you ask for it
+- **A desktop in Full HD:** anti-aliased IBM Plex Sans text, one family of icons in the colours of heated steel, desktop shortcuts (double-click to open), a Windows-style taskbar (pinned apps, open apps after them, CPU and memory meters) with a search box and a start menu, a compositing window manager, windows that snap to half the screen, right-click menu, notifications and 17 apps. The desktop starts clean; the terminal opens when you ask for it
 - **Eight backgrounds:** five scenic wallpapers (Dunes, Mountain lake, Northern lights, Lavender, Silk) and three painted themes (Ember, Ocean, Aurora), switched in Settings or from the right-click menu
 - **Games:** one app with ten games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable), Memory Match, Ingot Merge (slide and join tiles), Sudoku, Deep Mine (find the safe cells) and Chess against the computer (full rules, three levels)
 - **Clock:** an analog clock with a month calendar, a stopwatch with laps and a timer that rings even when the app is closed
@@ -42,6 +42,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Notes is a code editor:** line numbers, a cursor you move with the arrow keys or the mouse, and syntax colours for `.rs`, `.c`, `.py` and `.sh` files
 - **Light mode:** Quick settings or `theme light` turns windows, the taskbar, Start and Quick settings light; the pixels' lightness is flipped while hue and icons keep their colours
 - **Windows-style extras:** Alt+Tab, Quick settings (firewall, night light, light mode, do not disturb, sound, brightness, screenshot), Print Screen saves a screenshot that Files can show, and Files previews JPEG and BMP pictures
+- **Shutdown screen:** Shut down and Restart fade to the Fe mark and a spinner while your files are saved, then power off or start again
 - **Shell pipes:** `ps | grep shell`, `help | wc`, `ls > list.txt`
 - **Smooth:** layers that rarely change are cached and the mouse cursor moves on its own fast path; a full 1920x1080 frame takes about 8 ms
 - **X-Ray mode:** watch the scheduler, physical memory and interrupts live
@@ -67,6 +68,8 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
 | **Boot animation** | **Lock screen** |
+| ![Sign-in settings](docs/screenshots/signin.png) | ![Shutdown screen](docs/screenshots/shutdown.png) |
+| **Sign-in** with a password and your face | **Shutdown screen** while files are saved |
 | ![Forge Breaker](docs/screenshots/breaker.png) | ![Network](docs/screenshots/network.png) |
 | **Forge Breaker** brick-breaker | **Network** app: driver, traffic, PCI devices |
 
@@ -193,7 +196,8 @@ TLS inside the kernel is out of scope, so `https://` requests go through one of 
 | Shields | Faults from ring 3 kill only the offending process. Fork bombs are stopped at 12 processes per family |
 | Firewall | Rules block IP addresses or ports. Every incoming and outgoing frame is inspected |
 | Intrusion detection | Flags processes that use more than 70% CPU for 5 seconds, and spawn storms |
-| Lock screen | Password stored as a salted HMAC-SHA256 hash with 2000 rounds; three failures raise an alert |
+| Lock screen | Password set in Settings and kept on the data disk as a salted HMAC-SHA256 hash with 2000 rounds; three failures raise an alert, five pause sign-in for 30 seconds |
+| Face sign-in | Optional, next to the password. The gateway passes webcam pictures to the kernel, which compares them with the saved face (local binary pattern histograms, written from scratch). The camera is on only while a face is saved or checked, and only pattern numbers are stored, never a picture. An ordinary webcam can be fooled by a good photo, so treat it as a convenience and the password as the lock |
 | Crypto | SHA-256, HMAC-SHA256 and ChaCha20, all from scratch. File encryption uses an encrypt-then-MAC format |
 | Audit | Every security event is logged with a timestamp, and a security score summarises the system |
 
