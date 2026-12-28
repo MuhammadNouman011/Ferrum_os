@@ -5,7 +5,8 @@ use crate::apps_extra::{Calculator, Files, Paint, Settings};
 use crate::apps_lab::{Lab, TaskManager};
 use crate::apps_daily::{Clock, Weather};
 use crate::apps_games::Games;
-use crate::apps_net::{Assistant, Browser, NetworkApp, SecurityCenter};
+use crate::apps_ai::Assistant;
+use crate::apps_net::{Browser, NetworkApp, SecurityCenter};
 use crate::desktop::{self, AppKind};
 use crate::gfx::{palette, Color, FontSize};
 use crate::keyboard::Key;
@@ -31,13 +32,14 @@ pub fn content_size(kind: AppKind, sw: usize, sh: usize) -> (usize, usize) {
         AppKind::Clock => (760, 470),
         AppKind::Music => (900, 600),
         AppKind::Chat => (760, 600),
+        AppKind::Camera => (940, 650),
         AppKind::Weather => (820, 560),
         AppKind::Settings => (1000, 680),
         AppKind::About => (480, 340),
         AppKind::TaskManager => (640, 470),
         AppKind::Lab => (900, 524),
         AppKind::Browser => (sw.saturating_sub(240).min(1360), sh.saturating_sub(80).min(740)),
-        AppKind::Assistant => (860, sh.saturating_sub(90).min(720)),
+        AppKind::Assistant => (960, sh.saturating_sub(90).min(780)),
         AppKind::Security => (900, sh.saturating_sub(70).min(640)),
         AppKind::Network => (760, sh.saturating_sub(70).min(620)),
     }
@@ -59,6 +61,7 @@ pub enum App {
     Clock(Clock),
     Music(crate::apps_music::Music),
     Chat(crate::apps_chat::Chat),
+    Camera(crate::apps_camera::Camera),
     Weather(Weather),
     Settings(Settings),
     About,
@@ -83,6 +86,7 @@ impl App {
             AppKind::Clock => App::Clock(Clock::new()),
             AppKind::Music => App::Music(crate::apps_music::Music::new()),
             AppKind::Chat => App::Chat(crate::apps_chat::Chat::new()),
+            AppKind::Camera => App::Camera(crate::apps_camera::Camera::new()),
             AppKind::Weather => App::Weather(Weather::new()),
             AppKind::Settings => App::Settings(Settings::new()),
             AppKind::About => App::About,
@@ -111,6 +115,7 @@ impl App {
             App::Clock(k) => k.is_busy(),
             App::Music(m) => m.is_busy(),
             App::Chat(m) => m.is_busy(),
+            App::Camera(k) => k.is_busy(),
             App::Weather(w) => w.is_busy(),
             App::Settings(s) => s.is_busy(),
             _ => false,
@@ -132,6 +137,7 @@ impl App {
             App::Clock(k) => k.render(c),
             App::Music(m) => m.render(c),
             App::Chat(m) => m.render(c),
+            App::Camera(k) => k.render(c),
             App::Weather(w) => w.render(c),
             App::Settings(s) => s.render(c),
             App::About => about(c),
@@ -156,6 +162,7 @@ impl App {
             App::Clock(k) => k.on_key(key),
             App::Music(m) => m.on_key(key),
             App::Chat(m) => m.on_key(key),
+            App::Camera(k) => k.on_key(key),
             App::Weather(w) => w.on_key(key),
             App::Settings(s) => s.on_key(key),
             App::Calculator(k) => k.on_key(key),
@@ -170,7 +177,7 @@ impl App {
     pub fn on_click(&mut self, x: isize, y: isize, w: usize, h: usize) {
         match self {
             App::Browser(b) => b.on_click(x, y),
-            App::Assistant(a) => a.on_click(x, y, w, h),
+            App::Assistant(a) => a.on_click(x, y),
             App::Security(s) => s.on_click(x, y, w),
             App::Network(n) => n.on_click(x, y, w),
             App::Files(f) => f.on_click(x, y),
@@ -182,6 +189,7 @@ impl App {
             App::Games(g) => g.on_click(x, y),
             App::Clock(k) => k.on_click(x, y),
             App::Music(m) => m.on_click(x, y),
+            App::Camera(k) => k.on_click(x, y),
             App::Weather(w) => w.on_click(x, y),
             App::Notes(n) => n.on_click(x, y, h),
             _ => {}
@@ -195,6 +203,7 @@ impl App {
             App::Browser(b) => b.scroll_by(steps as isize * 90),
             App::Assistant(a) => a.on_wheel(steps),
             App::Chat(m) => m.on_wheel(steps),
+            App::Settings(s) => s.on_wheel(steps),
             App::Files(_) | App::TaskManager(_) => {
                 let key = if steps > 0 { Key::Down } else { Key::Up };
                 for _ in 0..steps.unsigned_abs().min(8) {

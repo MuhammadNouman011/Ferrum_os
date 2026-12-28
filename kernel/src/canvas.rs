@@ -191,18 +191,19 @@ impl Canvas {
         // The shape only depends on the size, so its alpha mask is computed once and
         // cached; each frame then only darkens the pixels under the mask.
         let mut cache = SHADOWS.lock();
-        let key = (w, h, r, spread, strength);
+        let key = (w, h, r, spread);
         let idx = match cache.iter().position(|m| m.key == key) {
             Some(i) => i,
             None => {
                 if cache.len() >= 16 {
                     cache.remove(0);
                 }
-                cache.push(ShadowMask::build(w, h, r, spread, strength));
+                cache.push(ShadowMask::build(w, h, r, spread));
                 cache.len() - 1
             }
         };
         let m = &cache[idx];
+        let strong = strength as u32 + (strength as u32 >> 7);
         for (row, spans) in m.rows.iter().enumerate() {
             let py = y + m.oy + row as isize;
             if py < 0 || py >= self.h as isize {
@@ -215,7 +216,7 @@ impl Canvas {
                     let px = px0 + k as isize;
                     if px >= 0 && (px as usize) < self.w {
                         let p = &mut self.px[base + px as usize];
-                        *p = darken(*p, a as u32);
+                        *p = darken(*p, a as u32 * strong >> 8);
                     }
                 }
             }
@@ -526,6 +527,47 @@ pub fn blend_px(dst: u32, src: u32, a: u32) -> u32 {
     rb | g
 }
 
+/// Writes `old` with `new` over it at opacity `a` into `out`, two pixels at a time.
+pub fn blend_row(out: &mut [u32], old: &[u32], new: &[u32], a: u32) {
+    const LANES: u64 = 0x00ff_00ff_00ff_00ff;
+    let k = (a + (a >> 7)) as u64;
+    let i = 256 - k;
+    let pair = |p: &[u32]| p[0] as u64 | (p[1] as u64) << 32;
+    let n = out.len() / 2 * 2;
+    for ((d, o), s) in out[..n].chunks_exact_mut(2).zip(old.chunks_exact(2)).zip(new.chunks_exact(2)) {
+        let (o, s) = (pair(o), pair(s));
+        let v = if o == s {
+            s
+        } else {
+            ((o & LANES) * i + (s & LANES) * k) >> 8 & LANES | ((o >> 8 & LANES) * i + (s >> 8 & LANES) * k) & !LANES
+        };
+        d[0] = v as u32;
+        d[1] = (v >> 32) as u32;
+    }
+    if n < out.len() {
+        out[n] = blend_px(old[n], new[n], a);
+    }
+}
+
+/// Writes `from` tinted with one colour at opacity `a` into `out`.
+pub fn tint_row(out: &mut [u32], from: &[u32], tint: u32, a: u32) {
+    const LANES: u64 = 0x00ff_00ff_00ff_00ff;
+    let k = (a + (a >> 7)) as u64;
+    let i = 256 - k;
+    let t = tint as u64 | (tint as u64) << 32;
+    let (t0, t1) = ((t & LANES) * k, (t >> 8 & LANES) * k);
+    let n = out.len() / 2 * 2;
+    for (d, o) in out[..n].chunks_exact_mut(2).zip(from.chunks_exact(2)) {
+        let o = o[0] as u64 | (o[1] as u64) << 32;
+        let v = ((o & LANES) * i + t0) >> 8 & LANES | ((o >> 8 & LANES) * i + t1) & !LANES;
+        d[0] = v as u32;
+        d[1] = (v >> 32) as u32;
+    }
+    if n < out.len() {
+        out[n] = blend_px(from[n], tint, a);
+    }
+}
+
 /// Darkens a packed pixel towards black by `a` (0..=255).
 #[inline]
 pub fn darken(p: u32, a: u32) -> u32 {
@@ -536,14 +578,14 @@ pub fn darken(p: u32, a: u32) -> u32 {
 /// A drop shadow's alpha values, row by row, as runs of non-zero pixels.
 /// Offsets are relative to the box's top-left corner.
 struct ShadowMask {
-    key: (usize, usize, usize, usize, u8),
+    key: (usize, usize, usize, usize),
     ox: isize,
     oy: isize,
     rows: Vec<Vec<(u32, Vec<u8>)>>,
 }
 
 impl ShadowMask {
-    fn build(w: usize, h: usize, r: usize, spread: usize, strength: u8) -> ShadowMask {
+    fn build(w: usize, h: usize, r: usize, spread: usize) -> ShadowMask {
         let (x, y) = (0isize, 0isize);
         let (ox, oy) = (-(spread.max(1) as isize), spread as isize / 3 - spread.max(1) as isize);
         let rows_n = (h + 2 * spread.max(1)) as usize;
@@ -576,7 +618,7 @@ impl ShadowMask {
                 if d16 < sp * 16 {
                     // fades smoothly from well inside the edge to `spread` outside it
                     let t = ((sp * 16 - d16) * 256 / (sp * 32)).clamp(0, 256);
-                    let a = (strength as isize * (t * t * (768 - 2 * t) >> 16) / 256) as u8;
+                    let a = (255 * (t * t * (768 - 2 * t) >> 16) / 256) as u8;
                     if a > 0 {
                         let rel = px - ox;
                         if rel == last + 1 && !spans.is_empty() {
@@ -590,7 +632,7 @@ impl ShadowMask {
                 px += 1;
             }
         }
-        ShadowMask { key: (w, h, r as usize, spread, strength), ox, oy, rows }
+        ShadowMask { key: (w, h, r as usize, spread), ox, oy, rows }
     }
 }
 

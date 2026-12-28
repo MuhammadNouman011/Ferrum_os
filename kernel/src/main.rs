@@ -27,6 +27,8 @@ mod httpd;
 mod apps_chess;
 mod ac97;
 mod apps_music;
+mod apps_ai;
+mod apps_camera;
 mod apps_chat;
 mod usb;
 mod boot_screen;
@@ -44,6 +46,7 @@ mod jingle;
 mod keyboard;
 mod labcmd;
 mod labsim;
+mod mascot;
 mod memory;
 mod mouse;
 mod net;
@@ -126,13 +129,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     );
     gdt::init();
     step_ok("GDT + TSS", "kernel/user segments, double-fault emergency stack");
-    boot_screen::progress(&layout, 0, 15);
+    boot_screen::progress(&layout, 15);
 
     interrupts::init();
     step_ok("Interrupts", "IDT: 5 exception handlers, PIC remapped, timer 1000 Hz");
     // SAFETY: setting NXE only enables the no-execute page bit.
     unsafe { Efer::update(|f| f.insert(EferFlags::NO_EXECUTE_ENABLE)) };
-    boot_screen::progress(&layout, 15, 30);
+    boot_screen::progress(&layout, 30);
 
     // ---- memory ------------------------------------------------------------------
     let phys_offset = boot_info
@@ -154,12 +157,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         assert_eq!(sum, 499_500);
     }
     step_ok("Kernel heap", format_args!("{} MiB at {:#x} (Vec/Box/String ready)", allocator::heap_size() >> 20, allocator::HEAP_START));
-    boot_screen::progress(&layout, 30, 45);
+    boot_screen::progress(&layout, 45);
     // draw the most used letters now, so the desktop never waits for them
     let t = time::rdtsc();
     font::prewarm();
     serial_println!("font: glyph cache warmed in {} ms", time::ticks_to_us(time::rdtsc() - t) / 1000);
-    boot_screen::progress(&layout, 45, 55);
+    boot_screen::progress(&layout, 55);
 
     // ---- devices & services ------------------------------------------------------
     keyboard::init();
@@ -180,7 +183,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         security::load_login();
         face::load();
     }
-    boot_screen::progress(&layout, 55, 75);
+    boot_screen::progress(&layout, 75);
 
     match net::init() {
         Ok(info) => step_ok("Network", info),
@@ -209,7 +212,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     if ata::sectors() != 0 {
         prefs::load();
     }
-    boot_screen::progress(&layout, 75, 100);
+    boot_screen::progress(&layout, 100);
 
     // Boot time = power-on until the kernel finished initialising
     // (the decorative animation delays are not counted).
@@ -224,7 +227,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         &mut text,
         format_args!("Booted in {}.{:02} s", ready_us / 1_000_000, ready_us / 10_000 % 100),
     );
-    boot_screen::finish(&layout, text.as_str(), 1100);
+    boot_screen::finish(&layout, text.as_str());
 
     // ---- start the processes -----------------------------------------------------
     task::spawn_kernel("desktop", 8, desktop::run);
@@ -238,6 +241,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         task::spawn_kernel("httpd", 5, httpd::daemon);
         task::spawn_kernel("chatd", 4, apps_chat::daemon);
         task::spawn_kernel("faced", 5, face::daemon);
+        task::spawn_kernel("camerad", 5, apps_camera::daemon);
     }
     if usb::PRESENT.load(core::sync::atomic::Ordering::Relaxed) {
         task::spawn_kernel("usbd", 9, usb::daemon);

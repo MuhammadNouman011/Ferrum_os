@@ -123,6 +123,16 @@ impl Display {
         }
     }
 
+    /// What is on the screen at that place (black if the format is not a common one).
+    pub fn pixel(&self, x: usize, y: usize) -> Color {
+        let off = (y * self.info.stride + x) * self.info.bytes_per_pixel;
+        match (self.info.pixel_format, self.buf.get(off..off + 3)) {
+            (PixelFormat::Rgb, Some(p)) => Color::rgb(p[0], p[1], p[2]),
+            (PixelFormat::Bgr, Some(p)) => Color::rgb(p[2], p[1], p[0]),
+            _ => Color::rgb(0, 0, 0),
+        }
+    }
+
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: Color) {
         for yy in y..(y + h).min(self.info.height) {
             for xx in x..(x + w).min(self.info.width) {
@@ -271,13 +281,20 @@ impl Display {
         }
         for y in ry..y1 {
             let srow = &src.px[y * src.w..y * src.w + src.w];
-            // skip rows that already look exactly like this on screen
+            // only the part of the row that is not on the screen already
+            let (mut rx, mut x1) = (rx, x1);
             if full {
-                let shadow_row = &mut self.shadow[y * src.w + rx..y * src.w + x1];
-                if shadow_row == &srow[rx..x1] {
+                let shown = &mut self.shadow[y * src.w..(y + 1) * src.w];
+                if shown[rx..x1] == srow[rx..x1] {
                     continue;
                 }
-                shadow_row.copy_from_slice(&srow[rx..x1]);
+                while shown[rx] == srow[rx] {
+                    rx += 1;
+                }
+                while shown[x1 - 1] == srow[x1 - 1] {
+                    x1 -= 1;
+                }
+                shown[rx..x1].copy_from_slice(&srow[rx..x1]);
             }
             let base = y * self.info.stride * bpp;
             if fast24 {

@@ -1,7 +1,7 @@
 //! The other two ways to run the desktop, chosen in Settings: a taskbar with a
 //! start menu and desktop icons, or a menu bar with a dock and window buttons on
 //! the left. The apps are the same; only what surrounds them changes. The first
-//! way, the table of elements with its rail, lives in desktop.rs.
+//! way, the atom with its rail, lives in atom.rs.
 
 use super::*;
 use crate::prefs::{view, View};
@@ -10,7 +10,7 @@ use crate::prefs::{view, View};
 const TASKBAR_H: usize = 64;
 /// Height of the menu bar, and of the strip the dock needs (Mac style).
 const MENUBAR_H: usize = 32;
-const DOCK_H: usize = 92;
+const DOCK_H: usize = 96;
 
 /// The space the bars take: left, top, bottom.
 pub(super) fn insets() -> (usize, usize, usize) {
@@ -24,9 +24,9 @@ pub(super) fn insets() -> (usize, usize, usize) {
 /// Roundness of windows and panels.
 pub(super) fn win_r() -> usize {
     match view() {
-        View::Ferrum => 4,
+        View::Ferrum => 12,
         View::Windows => 8,
-        View::Mac => 12,
+        View::Mac => 14,
     }
 }
 
@@ -78,8 +78,40 @@ const START_W: usize = 784;
 const START_H: usize = 560;
 const FOOT_H: usize = 66;
 const POWER: [&str; 4] = ["X-Ray", "Lock", "Restart", "Shut down"];
-/// the menu behind the Fe mark in the menu bar
-const FE_MENU: [&str; 6] = ["About Ferrum", "Settings", "X-Ray", "Lock screen", "Restart", "Shut down"];
+/// the dock: an icon at rest and right under the mouse, the gap between two, and
+/// how far around the mouse icons grow
+const ICON: isize = 58;
+const ICON_BIG: isize = 98;
+const PITCH: isize = ICON + 10;
+const REACH: isize = 190;
+/// a row of a menu, and a line between two groups of rows
+const ROW: isize = 32;
+const RULE: isize = 11;
+
+/// What a row in a menu of the menu bar does.
+#[derive(Clone, Copy, PartialEq)]
+enum Cmd {
+    Open(AppKind),
+    AllApps,
+    Close,
+    Minimise,
+    MinimiseAll,
+    Zoom,
+    Half(bool),
+    SideBySide,
+    NextView,
+    NextBackground,
+    Light,
+    NightLight,
+    XRay,
+    Lock,
+    Power(bool),
+    /// a line between two groups
+    Rule,
+}
+
+/// Text, key and action.
+type Row = (&'static str, &'static str, Cmd);
 
 fn mouse_at() -> (isize, isize) {
     (mouse::X.load(Ordering::Relaxed) as isize, mouse::Y.load(Ordering::Relaxed) as isize)
@@ -100,6 +132,10 @@ fn icon_of(act: Act) -> Icon {
     }
 }
 
+/// How long the two hops of a starting app take.
+const JUMP: u64 = 420;
+const HOP: u64 = 260;
+
 impl Desktop {
     /// The part of the screen that windows can use: x, y, width, height.
     pub(super) fn area(&self) -> (usize, usize, usize, usize) {
@@ -110,7 +146,7 @@ impl Desktop {
     /// The user picked another view: windows move out of the way of the new bars.
     pub(super) fn view_changed(&mut self) {
         self.launcher_open = false;
-        self.fe_menu = false;
+        self.bar_menu = None;
         self.desk_sel = None;
         self.menu = None;
         self.quick = false;
@@ -118,7 +154,8 @@ impl Desktop {
         self.bg_key = u64::MAX;
         let (ax, ay, aw, ah) = self.area();
         for w in self.windows.iter_mut() {
-            w.from = None;
+            w.enter = Enter::Rise;
+            w.picture = None;
             if w.restore.is_some() {
                 w.x = ax as isize;
                 w.y = ay as isize;
@@ -141,15 +178,6 @@ impl Desktop {
         }
     }
 
-    /// The mouse is where something lights up at once.
-    pub(super) fn near_bars(&self, mx: isize, my: isize) -> bool {
-        match view() {
-            View::Ferrum => mx < RAIL_W as isize + 40,
-            View::Windows => my >= (self.h - TASKBAR_H) as isize - 50 || mx < 120,
-            View::Mac => my < MENUBAR_H as isize + 10 || my > (self.h - DOCK_H) as isize - 50 || self.fe_menu,
-        }
-    }
-
     /// The network, sound and firewall symbols, which open Quick settings.
     pub(super) fn on_status(&self, mx: isize, my: isize) -> bool {
         match view() {
@@ -161,15 +189,11 @@ impl Desktop {
 
     /// A click outside the windows in the two other views. True if it was used up.
     pub(super) fn view_click(&mut self, mx: isize, my: isize) -> bool {
-        if core::mem::take(&mut self.fe_menu) {
-            if let Some(i) = self.fe_menu_hit(mx, my) {
-                match i {
-                    0 => self.open(AppKind::About),
-                    1 => self.open(AppKind::Settings),
-                    2 => toggle_xray(),
-                    3 => self.lock(),
-                    _ => request_power(i == 4),
-                }
+        if let Some(open) = self.bar_menu.take() {
+            if let Some(cmd) = self.menu_hit(open, mx, my) {
+                self.run_cmd(cmd);
+            } else if let Some(i) = self.title_hit(mx, my).filter(|&i| i != open) {
+                self.bar_menu = Some(i);
             }
             return true;
         }
@@ -186,7 +210,7 @@ impl Desktop {
             if clock {
                 self.open(AppKind::Clock);
             } else if view() == View::Mac && my < MENUBAR_H as isize {
-                self.menubar_click(mx);
+                self.bar_menu = self.title_hit(mx, my);
             } else if view() == View::Windows && self.in_search(mx, my) {
                 self.launcher_open = true;
                 self.query.clear();
@@ -278,30 +302,68 @@ impl Desktop {
                 .map(|i| (if i == 0 { base } else { base + (SEARCH_W + 4 + i * (TSLOT + 4)) as isize + gap_at(i) }, y, TSLOT))
                 .collect();
         }
-        // Mac style: icons grow as the mouse comes near and push the others aside
-        let (mx, my) = mouse_at();
-        const BASE: isize = 56;
-        const PITCH: isize = BASE + 10;
-        let left = (self.w as isize - n as isize * PITCH - extra) / 2;
-        let bottom = self.h as isize - 20;
-        let near = my > bottom - 84 && mx > left - 40 && mx < left + n as isize * PITCH + extra + 40 && self.drag.is_none();
-        let size = |i: usize| {
-            let d = (left + i as isize * PITCH + gap_at(i) + PITCH / 2 - mx).abs();
-            // in steps of four pixels: every size is scaled once and kept
-            if near && d < 150 { BASE + (150 - d) * 28 / 150 / 4 * 4 } else { BASE }
+        self.dock_fine().into_iter().map(|(x, y, s)| (x / 16, y / 16, (s / 16) as usize)).collect()
+    }
+
+    /// The dock at rest: left end, width, and the left edge of slot `i`.
+    fn dock_rest(&self) -> (isize, isize, impl Fn(isize) -> isize) {
+        let n = self.dock_apps().len() as isize + 1;
+        let extra = if n > PINNED.len() as isize + 1 { GAP } else { 0 };
+        let left = (self.w as isize - n * PITCH - extra) / 2;
+        (left, n * PITCH + extra, move |i| left + i * PITCH + if i > PINNED.len() as isize { GAP } else { 0 })
+    }
+
+    /// Mac style: the icons in 1/16 px. They grow as the mouse comes near and push the
+    /// others aside, while the spot under the mouse stays where it is.
+    fn dock_fine(&self) -> Vec<(isize, isize, isize)> {
+        let n = self.dock_apps().len() as isize + 1;
+        let (left, _, slot) = self.dock_rest();
+        let mx = mouse_at().0;
+        let grow = |i: isize| {
+            let d = (slot(i) + PITCH / 2 - mx).abs().min(REACH);
+            let near = anim::smooth(anim::ONE - d * anim::ONE / REACH);
+            (ICON_BIG - ICON) * 16 * near / anim::ONE * self.dock_zoom / anim::ONE
         };
-        let total: isize = (0..n).map(|i| size(i) + 10).sum::<isize>() + extra;
-        let mut x = (self.w as isize - total) / 2 + 5;
+        let shift: isize = (0..n).map(|i| grow(i) * (mx - slot(i)).clamp(0, PITCH) / PITCH).sum();
+        let mut x = left * 16 - shift;
+        let bottom = (self.h as isize - 24) * 16;
         (0..n)
             .map(|i| {
-                let s = size(i);
-                if i == PINNED.len() + 1 {
-                    x += GAP;
+                let s = ICON * 16 + grow(i);
+                if i == PINNED.len() as isize + 1 {
+                    x += GAP * 16;
                 }
-                x += s + 10;
-                (x - s - 10, bottom - s, s as usize)
+                x += s + (PITCH - ICON) * 16;
+                (x - s - (PITCH - ICON) * 8, bottom - s, s)
             })
             .collect()
+    }
+
+    /// Lets the dock grow and shrink over a moment instead of at once, and ends the
+    /// jump of a starting app. Called for every frame.
+    pub(super) fn dock_tick(&mut self, now: u64) {
+        let passed = now.saturating_sub(self.dock_at).min(40) as isize;
+        self.dock_at = now;
+        if self.bounce.is_some_and(|(_, t)| now.saturating_sub(t) > JUMP + HOP) {
+            self.bounce = None;
+        }
+        let (mx, my) = mouse_at();
+        let over = view() == View::Mac && self.drag.is_none() && !self.locked && self.bar_menu.is_none() && {
+            let (left, width, _) = self.dock_rest();
+            // while it is large, its upper part counts too
+            let top = self.h as isize - if self.dock_zoom > 0 { 130 } else { 90 };
+            ui::inside(mx, my, left - 24, top, width as usize + 48, 140)
+        };
+        let goal = if over { anim::ONE } else { 0 };
+        let step = passed * anim::ONE / 130;
+        self.dock_zoom = if goal > self.dock_zoom { (self.dock_zoom + step).min(goal) } else { (self.dock_zoom - step).max(goal) };
+        self.dock_moves = self.dock_zoom != goal;
+    }
+
+    /// Where windows of this app come from and go to.
+    pub(super) fn dock_slot(&self, kind: AppKind) -> (isize, isize, usize) {
+        let i = self.dock_apps().iter().position(|k| *k == kind).map_or(0, |i| i + 1);
+        self.dock_layout()[i]
     }
 
     fn dock_hit(&self, mx: isize, my: isize) -> Option<usize> {
@@ -324,11 +386,14 @@ impl Desktop {
             View::Mac => {
                 self.draw_dock();
                 self.draw_menubar();
+                if let Some(i) = self.bar_menu {
+                    self.draw_bar_menu(i);
+                }
             }
         }
         // the name of the icon under the mouse
         let (mx, my) = mouse_at();
-        if let Some(i) = self.dock_hit(mx, my).filter(|&i| self.drag.is_none() && !(i == 0 && self.launcher_open)) {
+        if let Some(i) = self.dock_hit(mx, my).filter(|&i| self.drag.is_none() && self.bar_menu.is_none() && !(i == 0 && self.launcher_open)) {
             ui::HAND.store(true, Ordering::Relaxed);
             let (x, y, size) = self.dock_layout()[i];
             let label = match (i, view()) {
@@ -410,33 +475,49 @@ impl Desktop {
     }
 
     fn draw_dock(&mut self) {
-        let slots = self.dock_layout();
+        let slots = self.dock_fine();
         let apps = self.dock_apps();
         let light = ui::light();
         let ink = if light { Color::hex(0x24272b) } else { ui::WHITE };
         let open: Vec<bool> = apps.iter().map(|k| self.windows.iter().any(|w| w.kind == *k)).collect();
+        // two hops, the second one lower
+        let now = interrupts::ticks();
+        let hop = |i: usize| match self.bounce {
+            Some((kind, t)) if i > 0 && apps[i - 1] == kind => {
+                let age = now.saturating_sub(t);
+                let (high, at) = if age < JUMP { (30, anim::part(age, JUMP)) } else { (11, anim::part(age - JUMP, HOP)) };
+                high * 16 * 4 * at / anim::ONE * (anim::ONE - at) / anim::ONE
+            }
+            _ => 0,
+        };
+        let hops: Vec<isize> = (0..slots.len()).map(hop).collect();
         let (first, last) = (slots[0], slots[slots.len() - 1]);
-        let x = first.0 - 12;
-        let w = (last.0 + last.2 as isize + 12 - x) as usize;
-        let y = self.h as isize - 86;
+        let x = first.0 / 16 - 13;
+        let w = ((last.0 + last.2) / 16 + 13 - x) as usize;
+        let (y, h) = (self.h as isize - 92, 82);
         let s = &mut self.screen;
-        s.shadow(x, y + 2, w, 78, 20, 22, 130);
-        ui::frost(s, x, y, w, 78, 20, Color::hex(if light { 0xf3f4f6 } else { 0x24262b }), 170);
-        s.rrect_outline(x, y, w, 78, 20, ui::WHITE, 40);
+        ui::frost(s, x, y, w, h, 24, Color::hex(if light { 0xf3f4f6 } else { 0x24262b }), 150);
+        s.rrect_outline(x, y, w, h, 24, ui::WHITE, 50);
+        s.blend_rect(x + 24, y + 1, w - 48, 1, ui::WHITE, 40);
         if slots.len() > PINNED.len() + 1 {
-            s.blend_rect(slots[PINNED.len() + 1].0 - 5 - GAP / 2, y + 16, 1, 46, ink, 70);
+            s.blend_rect(slots[PINNED.len() + 1].0 / 16 - 5 - GAP / 2, y + 16, 1, 50, ink, 70);
         }
         for (i, &(x, y, size)) in slots.iter().enumerate() {
-            ui::icon(s, x, y, size, if i == 0 { Icon::About } else { apps[i - 1].icon() });
+            let which = if i == 0 { Icon::Apps } else { apps[i - 1].icon() };
+            if size == ICON * 16 && x % 16 == 0 && hops[i] == 0 {
+                ui::icon(s, x / 16, y / 16, ICON as usize, which);
+            } else {
+                ui::icon_at(s, x, y - hops[i], size, which);
+            }
             if i > 0 && open[i - 1] {
-                s.disc(x + size as isize / 2, self.h as isize - 14, 2, ink, 255);
+                s.disc((x + size / 2) / 16, self.h as isize - 17, 2, ink, 255);
             }
         }
     }
 
     // ---- the menu bar --------------------------------------------------------------------
 
-    fn mac_clock_w(&self) -> isize {
+        fn mac_clock_w(&self) -> isize {
         font::width(&self.mac_clock(), 14, Weight::Regular) as isize + 32
     }
 
@@ -444,75 +525,209 @@ impl Desktop {
         alloc::format!("{}   {}", date_text(false), prefs::clock_text())
     }
 
-    /// Texts on the left of the menu bar after the Fe mark: (x, width, text).
-    fn menubar_items(&self) -> Vec<(isize, usize, &'static str)> {
-        let mut v: Vec<(isize, usize, &'static str)> = Vec::new();
+    /// Texts on the left of the menu bar: (x, width, text). The first is the Fe mark.
+    fn bar_titles(&self) -> Vec<(isize, usize, &'static str)> {
+        let app = self.top_visible().filter(|_| !self.launcher_open).map_or("Ferrum", |i| self.windows[i].kind.title());
+        let mut v: Vec<(isize, usize, &'static str)> = alloc::vec![(8, 46, "Fe")];
         let mut x = 56;
-        let mut add = |t: &'static str, weight: Weight| {
-            let w = font::width(t, 14, weight) + 24;
+        for (i, t) in [app, "View", "Go", "Window"].into_iter().enumerate() {
+            let w = font::width(t, 14, if i == 0 { Weight::Semibold } else { Weight::Regular }) + 24;
             v.push((x, w, t));
             x += w as isize;
-        };
-        match self.top_visible().filter(|_| !self.launcher_open) {
-            Some(i) => {
-                add(self.windows[i].kind.title(), Weight::Semibold);
-                add("Close", Weight::Regular);
-                add("Minimise", Weight::Regular);
-                if self.windows[i].app.resizable() {
-                    add("Zoom", Weight::Regular);
-                }
-            }
-            None => add("Ferrum", Weight::Semibold),
         }
         v
     }
 
-    fn menubar_click(&mut self, mx: isize) {
-        if mx < 56 {
-            self.fe_menu = true;
-            return;
+    fn title_hit(&self, mx: isize, my: isize) -> Option<usize> {
+        self.bar_titles().iter().position(|&(x, w, _)| ui::inside(mx, my, x, 0, w, MENUBAR_H))
+    }
+
+    /// The rows of menu `i`. Only what can be done now is listed.
+    fn menu_rows(&self, i: usize) -> Vec<Row> {
+        let top = self.top_visible().filter(|_| !self.launcher_open);
+        let sizes = top.is_some_and(|i| self.windows[i].app.resizable());
+        let line = ("", "", Cmd::Rule);
+        let mut v: Vec<Row> = Vec::new();
+        match i {
+            0 => v.extend([
+                ("About Ferrum", "", Cmd::Open(AppKind::About)),
+                ("Settings", "", Cmd::Open(AppKind::Settings)),
+                ("Task Manager", "", Cmd::Open(AppKind::TaskManager)),
+                line,
+                ("X-Ray", "F2", Cmd::XRay),
+                ("Lock screen", "F12", Cmd::Lock),
+                line,
+                ("Restart", "", Cmd::Power(true)),
+                ("Shut down", "", Cmd::Power(false)),
+            ]),
+            1 => {
+                v.push(("All apps", "F10", Cmd::AllApps));
+                if top.is_some() {
+                    v.extend([line, ("Minimise", "", Cmd::Minimise), ("Close", "F9", Cmd::Close)]);
+                }
+            }
+            2 => v.extend([
+                (if ui::light() { "Dark mode" } else { "Light mode" }, "", Cmd::Light),
+                (if NIGHT_LIGHT.load(Ordering::Relaxed) { "Night light off" } else { "Night light on" }, "", Cmd::NightLight),
+                line,
+                ("Next background", "", Cmd::NextBackground),
+                ("Next view", "", Cmd::NextView),
+            ]),
+            3 => v.extend([
+                ("Files", "", Cmd::Open(AppKind::Files)),
+                ("Ferrum Browser", "F3", Cmd::Open(AppKind::Browser)),
+                ("Ferrum AI", "F4", Cmd::Open(AppKind::Assistant)),
+                ("Terminal", "F1", Cmd::Open(AppKind::Terminal)),
+                line,
+                ("Weather", "", Cmd::Open(AppKind::Weather)),
+                ("Clock", "", Cmd::Open(AppKind::Clock)),
+                ("Music", "", Cmd::Open(AppKind::Music)),
+                ("Notes", "", Cmd::Open(AppKind::Notes)),
+            ]),
+            _ => {
+                if sizes {
+                    v.extend([("Zoom", "F11", Cmd::Zoom), ("Left half", "", Cmd::Half(true)), ("Right half", "", Cmd::Half(false))]);
+                }
+                if self.windows.iter().filter(|w| !w.minimized).count() > 1 {
+                    v.push(("Two side by side", "", Cmd::SideBySide));
+                }
+                if top.is_some() {
+                    v.push(("Show the desktop", "", Cmd::MinimiseAll));
+                }
+                if !self.windows.is_empty() {
+                    if !v.is_empty() {
+                        v.push(line);
+                    }
+                    v.extend(self.windows.iter().rev().map(|w| (w.kind.title(), if w.minimized { "in the dock" } else { "" }, Cmd::Open(w.kind))));
+                } else {
+                    v.push(("No open windows. Show all apps", "F10", Cmd::AllApps));
+                }
+            }
         }
-        let hit = self.menubar_items().into_iter().find(|&(x, w, _)| mx >= x && mx < x + w as isize);
-        if let (Some((_, _, what)), Some(i)) = (hit, self.top_visible()) {
-            match what {
-                "Close" => self.close(i),
-                "Minimise" => self.minimize(i),
-                "Zoom" => self.toggle_maximize(i),
-                _ => {}
+        v
+    }
+
+    /// Place of menu `i`: x, y, width, height.
+    fn menu_box(&self, i: usize, rows: &[Row]) -> (isize, isize, usize, usize) {
+        let wide = rows.iter().map(|r| font::width(r.0, 14, Weight::Regular) + font::width(r.1, 13, Weight::Regular)).max().unwrap_or(0) + 76;
+        let high: isize = rows.iter().map(|r| if r.2 == Cmd::Rule { RULE } else { ROW }).sum();
+        (self.bar_titles()[i].0, MENUBAR_H as isize + 5, wide.max(220), high as usize + 12)
+    }
+
+    fn menu_hit(&self, i: usize, mx: isize, my: isize) -> Option<Cmd> {
+        let rows = self.menu_rows(i);
+        let (x, y, w, _) = self.menu_box(i, &rows);
+        let mut ry = y + 6;
+        for (_, _, cmd) in rows {
+            let h = if cmd == Cmd::Rule { RULE } else { ROW };
+            if cmd != Cmd::Rule && ui::inside(mx, my, x + 6, ry, w - 12, h as usize) {
+                return Some(cmd);
+            }
+            ry += h;
+        }
+        None
+    }
+
+    /// While a menu is open the mouse only has to pass over another title.
+    pub(super) fn bar_menu_follow(&mut self, mx: isize, my: isize) {
+        if self.bar_menu.is_some() {
+            if let Some(i) = self.title_hit(mx, my).filter(|&i| self.bar_menu != Some(i)) {
+                self.bar_menu = Some(i);
+                self.acted = true;
             }
         }
     }
 
-    fn fe_menu_hit(&self, mx: isize, my: isize) -> Option<usize> {
-        (0..FE_MENU.len()).find(|&i| ui::inside(mx, my, 14, MENUBAR_H as isize + 10 + i as isize * 34, 212, 34))
+    fn run_cmd(&mut self, cmd: Cmd) {
+        let top = self.top_visible();
+        match (cmd, top) {
+            (Cmd::Open(kind), _) => self.open(kind),
+            (Cmd::AllApps, _) => self.go_home(),
+            (Cmd::Close, Some(i)) => self.close(i),
+            (Cmd::Minimise, Some(i)) => self.minimize(i),
+            (Cmd::MinimiseAll, _) => {
+                while let Some(i) = self.top_visible() {
+                    self.minimize(i);
+                }
+            }
+            (Cmd::Zoom, Some(i)) => self.toggle_maximize(i),
+            (Cmd::Half(left), _) => self.snap_half(left),
+            (Cmd::SideBySide, _) => {
+                let kinds: Vec<AppKind> = self.windows.iter().rev().filter(|w| !w.minimized).take(2).map(|w| w.kind).collect();
+                self.arrange(&kinds);
+            }
+            (Cmd::NextView, _) => {
+                prefs::VIEW.store((prefs::VIEW.load(Ordering::Relaxed) + 1) % prefs::VIEWS.len() as u8, Ordering::Relaxed);
+            }
+            (Cmd::NextBackground, _) => ui::set_theme(ui::theme_index() + 1),
+            (Cmd::Light, _) => {
+                ui::LIGHT.fetch_xor(true, Ordering::Relaxed);
+            }
+            (Cmd::NightLight, _) => {
+                NIGHT_LIGHT.fetch_xor(true, Ordering::Relaxed);
+            }
+            (Cmd::XRay, _) => toggle_xray(),
+            (Cmd::Lock, _) => self.lock(),
+            (Cmd::Power(restart), _) => request_power(restart),
+            _ => {}
+        }
+    }
+
+    fn draw_bar_menu(&mut self, i: usize) {
+        let (mx, my) = mouse_at();
+        let rows = self.menu_rows(i);
+        let (x, y, w, h) = self.menu_box(i, &rows);
+        let hit = self.menu_hit(i, mx, my);
+        let s = &mut self.screen;
+        flyout(s, x, y, w, h);
+        if ui::light() {
+            s.relight_rounded(x, y, w, h, win_r(), None);
+        }
+        let (text, faint) = if ui::light() { (Color::hex(0x1d2024), Color::hex(0x666c75)) } else { (ui::TEXT, ui::MUTED) };
+        let mut ry = y + 6;
+        for (label, key, cmd) in rows {
+            if cmd == Cmd::Rule {
+                s.blend_rect(x + 16, ry + RULE / 2, w - 32, 1, text, 50);
+                ry += RULE;
+                continue;
+            }
+            let hot = hit == Some(cmd);
+            if hot {
+                s.rrect(x + 6, ry, w - 12, ROW as usize, 8, ui::accent(), 255);
+                ui::HAND.store(true, Ordering::Relaxed);
+            }
+            let dark = Color::hex(0x17120c);
+            font::draw(s, x + 18, ry + 7, label, 14, Weight::Regular, if hot { dark } else { text });
+            let kw = font::width(key, 13, Weight::Regular) as isize;
+            font::draw(s, x + w as isize - 18 - kw, ry + 8, key, 13, Weight::Regular, if hot { dark } else { faint });
+            ry += ROW;
+        }
     }
 
     fn draw_menubar(&mut self) {
         let (mx, my) = mouse_at();
-        let items = self.menubar_items();
+        let titles = self.bar_titles();
         let clock = self.mac_clock();
         let clock_w = self.mac_clock_w();
         let on_status = self.quick || self.on_status(mx, my);
         let light = ui::light();
         let ink = if light { Color::hex(0x24272b) } else { ui::WHITE };
         let w = self.w as isize;
-        let menu = self.fe_menu;
-        let hit = self.fe_menu_hit(mx, my);
+        let menu = self.bar_menu;
+        let hot = self.title_hit(mx, my);
         let s = &mut self.screen;
         ui::frost(s, 0, 0, w as usize, MENUBAR_H, 0, Color::hex(if light { 0xf3f4f6 } else { 0x17191c }), 175);
         let over = my < MENUBAR_H as isize;
         let mark = |s: &mut Canvas, x: isize, w: usize| s.rrect(x, 3, w, MENUBAR_H - 6, 6, ink, 34);
-        if menu || (over && mx < 56) {
-            mark(s, 8, 46);
-        }
-        font::draw(s, 21, 4, "Fe", 18, Weight::Semibold, elements::HOT);
-        for (k, &(x, iw, t)) in items.iter().enumerate() {
-            // the first one is only the app's name
-            if k > 0 && over && mx >= x && mx < x + iw as isize {
+        for (k, &(x, iw, t)) in titles.iter().enumerate() {
+            if menu == Some(k) || (menu.is_none() && hot == Some(k)) {
                 mark(s, x, iw);
-                ui::HAND.store(true, Ordering::Relaxed);
             }
-            font::draw(s, x + 12, 7, t, 14, if k == 0 { Weight::Semibold } else { Weight::Regular }, ink);
+            match k {
+                0 => font::draw(s, 21, 4, t, 18, Weight::Semibold, elements::HOT),
+                1 => font::draw(s, x + 12, 7, t, 14, Weight::Semibold, ink),
+                _ => font::draw(s, x + 12, 7, t, 14, Weight::Regular, ink),
+            };
         }
         if on_status {
             mark(s, w - clock_w - QUICK_W + 2, QUICK_W as usize - 4);
@@ -522,22 +737,6 @@ impl Desktop {
         }
         status_glyphs(s, w - clock_w - QUICK_W + 12, 6, ink, Color::hex(if light { 0xb3261e } else { 0xf0877b }));
         font::draw(s, w - clock_w + 14, 7, &clock, 14, Weight::Regular, ink);
-
-        if menu {
-            let (x, y, h) = (8isize, MENUBAR_H as isize + 4, FE_MENU.len() * 34 + 12);
-            flyout(s, x, y, 224, h);
-            for (i, t) in FE_MENU.iter().enumerate() {
-                let iy = y + 6 + i as isize * 34;
-                if hit == Some(i) {
-                    s.rrect(x + 6, iy, 212, 34, 6, ui::WHITE, 28);
-                    ui::HAND.store(true, Ordering::Relaxed);
-                }
-                font::draw(s, x + 20, iy + 8, t, 14, Weight::Regular, ui::TEXT);
-            }
-            if light {
-                s.relight_rounded(x, y, 224, h, win_r(), None);
-            }
-        }
     }
 
     // ---- start menu and all apps ------------------------------------------------------------
@@ -604,7 +803,7 @@ impl Desktop {
             ui::frost(s, 0, 0, sw, sh, 0, Color::hex(0x0c0d10), 110);
             (sw as isize / 2 - 180, 90, 360)
         };
-        s.rrect(fx, fy, fw, 42, if windows { 20 } else { 10 }, Color::hex(0x101216), 210);
+        s.rrect(fx, fy, fw, 42, 20, Color::hex(0x101216), if windows { 210 } else { 150 });
         ui::glyph(s, fx + 14, fy + 11, Glyph::Search, ui::MUTED);
         if query.is_empty() {
             font::draw(s, fx + 44, fy + 11, "Type to search", 15, Weight::Regular, ui::MUTED);
@@ -618,14 +817,18 @@ impl Desktop {
         let size = if windows { 56 } else { 96 };
         for (n, (&i, &(x, y, w, h))) in items.iter().zip(&cells).enumerate() {
             let hot = ui::inside(mx, my, x, y, w, h);
-            if hot || (n == 0 && !query.is_empty()) {
+            if (hot && windows) || (n == 0 && !query.is_empty()) {
                 s.rrect(x, y, w, h, if windows { 8 } else { 16 }, ui::WHITE, if hot { 34 } else { 22 });
             }
             if hot {
                 ui::HAND.store(true, Ordering::Relaxed);
             }
             let e = &TABLE[i];
-            ui::icon(s, x + (w - size) as isize / 2, y + 12, size, icon_of(e.act));
+            if hot && !windows {
+                ui::icon_at(s, (x + (w - size) as isize / 2 - 6) * 16, (y + 6) * 16, (size as isize + 12) * 16, icon_of(e.act));
+            } else {
+                ui::icon(s, x + (w - size) as isize / 2, y + 12, size, icon_of(e.act));
+            }
             let name = if let Act::App(k) = e.act { k.title() } else { e.name };
             let px = if windows { 13 } else { 15 };
             let name = font::fit(name, px, Weight::Regular, w - 8);
@@ -653,11 +856,13 @@ impl Desktop {
     /// Desktop icons (Windows style) and the cards with the time, system and weather.
     pub(super) fn draw_desk(&mut self, hover: Option<usize>) {
         let sel = self.desk_sel;
-        let windows = view() == View::Windows;
-        let r = if windows { 10 } else { 18 };
+        if view() == View::Mac {
+            return widgets::draw(&mut self.bg, 24, MENUBAR_H as isize + 24);
+        }
+        let r = 10;
         let sw = self.w as isize;
         let s = &mut self.bg;
-        if windows {
+        {
             for (k, kind) in DESK.iter().enumerate() {
                 let (x, y) = desk_cell(k);
                 if sel == Some(k) {
@@ -676,9 +881,9 @@ impl Desktop {
             }
         }
         let cw = 300usize;
-        // Windows style: on the right under a large clock. Mac style: top left.
-        let (x, mut y) = if windows { (sw - cw as isize - 32, 28) } else { (24, MENUBAR_H as isize + 24) };
-        if windows {
+        // on the right under a large clock
+        let (x, mut y) = (sw - cw as isize - 32, 28);
+        {
             let right = x + cw as isize;
             for (t, px, weight) in [(prefs::clock_text(), 84, Weight::Light), (date_text(true), 16, Weight::Regular)] {
                 let tx = right - font::width(&t, px, weight) as isize;
@@ -743,10 +948,6 @@ pub(super) fn draw_frame(s: &mut Canvas, w: &Window, focused: bool) {
     let maxed = w.restore.is_some();
     let r = if maxed { 0 } else { win_r() };
     let light = ui::light();
-    if !maxed {
-        let (spread, strength) = if focused { (36, 190) } else { (22, 120) };
-        s.shadow(x, y + 4, ww, wh, r, spread, strength);
-    }
     let bar = Color::hex(match (light, focused) {
         (false, true) => 0x282b30,
         (false, false) => 0x1f2125,
@@ -773,6 +974,8 @@ pub(super) fn draw_frame(s: &mut Canvas, w: &Window, focused: bool) {
             // the fixed place of the third button, also when it does nothing
             let bx = if can { bx } else { x + 62 };
             let col = if (!focused && !any) || !can { Color::hex(if light { 0xc4c8cd } else { 0x4d5157 }) } else { Color::hex([0xf0b429, 0x3fb950, 0xf0574c][k]) };
+            // a darker rim, as on a bead of glass
+            s.disc(bx, by, 7, col.mix(Color::rgb(0, 0, 0), 60), 255);
             s.disc(bx, by, 6, col, 255);
             if any && can {
                 let sign = Color::hex(0x2a1a10);

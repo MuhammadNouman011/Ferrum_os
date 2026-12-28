@@ -1,6 +1,6 @@
-//! The periodic table of Ferrum. Ferrum is iron, element 26, so everything the
-//! system can do is an element: apps, games and OS Lab experiments. The table is
-//! the home screen; its tiles are also the app icons everywhere else.
+//! The elements of Ferrum. Ferrum is iron, element 26, so everything the system
+//! can do is an element: apps, games and OS Lab experiments. 26 of them are the
+//! electrons of the home screen (desktop/atom.rs); a search finds all of them.
 
 use crate::canvas::Canvas;
 use crate::desktop::AppKind;
@@ -54,63 +54,58 @@ pub struct Element {
     pub name: &'static str,
     pub group: Group,
     pub act: Act,
-    /// place in the table
-    pub col: u8,
-    pub row: u8,
 }
 
-pub const COLS: usize = 12;
-pub const ROWS: usize = 5;
-
-const fn el(number: u8, symbol: &'static str, name: &'static str, group: Group, act: Act, col: u8, row: u8) -> Element {
-    Element { number, symbol, name, group, act, col, row }
+const fn el(number: u8, symbol: &'static str, name: &'static str, group: Group, act: Act) -> Element {
+    Element { number, symbol, name, group, act }
 }
 
 use Act::*;
 use Group::*;
 
 /// Numbered in reading order; only iron keeps its real number, 26.
-pub static TABLE: [Element; 40] = [
-    el(26, "Fe", "Ferrum", System, App(AppKind::About), 0, 0),
-    el(1, "Lk", "Lock", System, Lock, 11, 0),
-    el(2, "Te", "Terminal", System, App(AppKind::Terminal), 0, 1),
-    el(3, "Fi", "Files", System, App(AppKind::Files), 1, 1),
-    el(4, "Br", "Browser", Internet, App(AppKind::Browser), 7, 1),
-    el(5, "Ai", "Ferrum AI", Internet, App(AppKind::Assistant), 8, 1),
-    el(6, "Ch", "Chat", Internet, App(AppKind::Chat), 9, 1),
-    el(7, "We", "Weather", Internet, App(AppKind::Weather), 10, 1),
-    el(8, "Mu", "Music", Create, App(AppKind::Music), 11, 1),
-    el(9, "Se", "Settings", System, App(AppKind::Settings), 0, 2),
-    el(10, "Mo", "Monitor", System, App(AppKind::Monitor), 1, 2),
-    el(11, "No", "Notes", Create, App(AppKind::Notes), 7, 2),
-    el(12, "Ca", "Calculator", Create, App(AppKind::Calculator), 8, 2),
-    el(13, "Pa", "Paint", Create, App(AppKind::Paint), 9, 2),
-    el(14, "Cl", "Clock", Create, App(AppKind::Clock), 10, 2),
-    el(15, "Ga", "All games", Play, App(AppKind::Games), 11, 2),
-    el(16, "Ta", "Tasks", System, App(AppKind::TaskManager), 0, 3),
-    el(17, "Sy", "Security", System, App(AppKind::Security), 1, 3),
-    el(18, "Os", "OS Lab", Lab, App(AppKind::Lab), 2, 3),
-    el(19, "Sc", "Scheduling", Lab, Run("schedsim all"), 3, 3),
-    el(20, "Bk", "Banker", Lab, Run("banker"), 4, 3),
-    el(21, "Ds", "Disk heads", Lab, Run("disksim"), 5, 3),
-    el(22, "Al", "Allocation", Lab, Run("memalloc"), 6, 3),
-    el(23, "Em", "Ember Catch", Play, Game(0), 7, 3),
-    el(24, "Fb", "Breaker", Play, Game(1), 8, 3),
-    el(25, "Sn", "Serpent", Play, Game(2), 9, 3),
-    el(27, "Co", "Comet Run", Play, Game(3), 10, 3),
-    el(28, "Xo", "Tic-tac-toe", Play, Game(4), 11, 3),
-    el(29, "Ne", "Network", System, App(AppKind::Network), 0, 4),
-    el(30, "He", "Help", System, Run("help"), 1, 4),
-    el(31, "Pg", "Paging", Lab, Run("pagesim"), 2, 4),
-    el(32, "Ph", "Philosophers", Lab, Run("philo"), 3, 4),
-    el(33, "Rw", "Readers", Lab, Run("rw"), 4, 4),
-    el(34, "Dl", "Deadlock", Lab, Run("deadlock"), 5, 4),
-    el(35, "Xr", "X-Ray", Lab, XRay, 6, 4),
-    el(36, "Me", "Memory", Play, Game(5), 7, 4),
-    el(37, "In", "Ingot Merge", Play, Game(6), 8, 4),
-    el(38, "Su", "Sudoku", Play, Game(7), 9, 4),
-    el(39, "Mn", "Deep Mine", Play, Game(8), 10, 4),
-    el(40, "Cs", "Chess", Play, Game(9), 11, 4),
+pub static TABLE: [Element; 41] = [
+    el(26, "Fe", "Ferrum", System, App(AppKind::About)),
+    el(1, "Lk", "Lock", System, Lock),
+    el(2, "Te", "Terminal", System, App(AppKind::Terminal)),
+    el(3, "Fi", "Files", System, App(AppKind::Files)),
+    el(4, "Br", "Browser", Internet, App(AppKind::Browser)),
+    el(5, "Ai", "Ferrum AI", Internet, App(AppKind::Assistant)),
+    el(6, "Ch", "Chat", Internet, App(AppKind::Chat)),
+    el(7, "We", "Weather", Internet, App(AppKind::Weather)),
+    el(8, "Mu", "Music", Create, App(AppKind::Music)),
+    el(9, "Se", "Settings", System, App(AppKind::Settings)),
+    el(10, "Mo", "Monitor", System, App(AppKind::Monitor)),
+    el(11, "No", "Notes", Create, App(AppKind::Notes)),
+    el(12, "Ca", "Calculator", Create, App(AppKind::Calculator)),
+    el(13, "Pa", "Paint", Create, App(AppKind::Paint)),
+    el(14, "Cl", "Clock", Create, App(AppKind::Clock)),
+    el(15, "Ga", "All games", Play, App(AppKind::Games)),
+    el(16, "Ta", "Tasks", System, App(AppKind::TaskManager)),
+    el(17, "Sy", "Security", System, App(AppKind::Security)),
+    el(18, "Os", "OS Lab", Lab, App(AppKind::Lab)),
+    el(19, "Sc", "Scheduling", Lab, Run("schedsim all")),
+    el(20, "Bk", "Banker", Lab, Run("banker")),
+    el(21, "Ds", "Disk heads", Lab, Run("disksim")),
+    el(22, "Al", "Allocation", Lab, Run("memalloc")),
+    el(23, "Em", "Ember Catch", Play, Game(0)),
+    el(24, "Fb", "Breaker", Play, Game(1)),
+    el(25, "Sn", "Serpent", Play, Game(2)),
+    el(27, "Co", "Comet Run", Play, Game(3)),
+    el(28, "Xo", "Tic-tac-toe", Play, Game(4)),
+    el(29, "Ne", "Network", System, App(AppKind::Network)),
+    el(30, "He", "Help", System, Run("help")),
+    el(31, "Pg", "Paging", Lab, Run("pagesim")),
+    el(32, "Ph", "Philosophers", Lab, Run("philo")),
+    el(33, "Rw", "Readers", Lab, Run("rw")),
+    el(34, "Dl", "Deadlock", Lab, Run("deadlock")),
+    el(35, "Xr", "X-Ray", Lab, XRay),
+    el(36, "Me", "Memory", Play, Game(5)),
+    el(37, "In", "Ingot Merge", Play, Game(6)),
+    el(38, "Su", "Sudoku", Play, Game(7)),
+    el(39, "Mn", "Deep Mine", Play, Game(8)),
+    el(40, "Cs", "Chess", Play, Game(9)),
+    el(41, "Cm", "Camera", Create, App(AppKind::Camera)),
 ];
 
 pub fn of(kind: AppKind) -> &'static Element {
@@ -154,19 +149,6 @@ pub fn compound(query: &str) -> Option<Vec<usize>> {
     (ids.len() == parts.len() && !ids.is_empty()).then_some(ids)
 }
 
-/// The element next to `from` in direction (dx, dy); gaps are jumped over.
-pub fn neighbour(from: usize, dx: i32, dy: i32) -> usize {
-    let (c, r) = (TABLE[from].col as i32, TABLE[from].row as i32);
-    let score = |e: &Element| {
-        let (x, y) = (e.col as i32 - c, e.row as i32 - r);
-        let (along, across) = if dx != 0 { (x * dx, y.abs()) } else { (y * dy, x.abs()) };
-        // left and right stay in their row
-        if along <= 0 || (dx != 0 && across > 0) { i32::MAX } else { along * 4 + across * 5 }
-    };
-    let best = (0..TABLE.len()).min_by_key(|&i| score(&TABLE[i])).unwrap_or(from);
-    if score(&TABLE[best]) == i32::MAX { from } else { best }
-}
-
 /// One plain sentence about what an element does.
 pub fn about(e: &Element) -> &'static str {
     match e.symbol {
@@ -184,6 +166,7 @@ pub fn about(e: &Element) -> &'static str {
         "No" => "A text editor that colours your code",
         "Ca" => "Sums, with a history",
         "Pa" => "Draw with the mouse",
+        "Cm" => "Photos with seven looks, one of them made of letters",
         "Cl" => "Calendar, stopwatch and timer",
         "Ga" => "All ten games in one place",
         "Ta" => "Every process, its priority and its share",
