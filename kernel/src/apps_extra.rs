@@ -513,13 +513,18 @@ pub struct Settings {
     sliding: Option<Act>,
     /// current, new and repeated password
     fields: [Field; 3],
+    /// the pictures on the Themes page, and the first row of backgrounds in view
+    packs: Vec<Canvas>,
+    first: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     View,
+    Themes,
     Background,
     Appearance,
+    Time,
     Display,
     Sound,
     Terminal,
@@ -528,10 +533,12 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str, ui::Glyph); 9] = [
+const PAGES: [(Page, &str, ui::Glyph); 11] = [
     (Page::View, "View", ui::Glyph::Desktop),
+    (Page::Themes, "Themes", ui::Glyph::Theme),
     (Page::Background, "Background", ui::Glyph::Image),
-    (Page::Appearance, "Appearance", ui::Glyph::Theme),
+    (Page::Appearance, "Appearance", ui::Glyph::Eye),
+    (Page::Time, "Date and time", ui::Glyph::Info),
     (Page::Display, "Display", ui::Glyph::Bright),
     (Page::Sound, "Sound", ui::Glyph::Speaker),
     (Page::Terminal, "Terminal", ui::Glyph::Console),
@@ -545,6 +552,10 @@ const PAGES: [(Page, &str, ui::Glyph); 9] = [
 #[derive(Clone, Copy)]
 enum Act {
     View(u8),
+    /// a background, accent, light or dark and terminal colours in one go
+    Theme(usize),
+    /// the 24-hour clock, or 12 hours with am and pm
+    Clock(bool),
     Background(usize),
     Slideshow(u32),
     /// a switch; `true` = it shows the opposite of the stored flag
@@ -591,12 +602,21 @@ const POLICIES: [(task::Policy, &str); 2] =
 impl Settings {
     pub fn new() -> Self {
         let field = || Field { text: String::new(), focused: false };
-        Settings { previews: Vec::new(), note: String::new(), page: Page::View, sliding: None, fields: [field(), field(), field()] }
+        Settings { previews: Vec::new(), packs: Vec::new(), first: 0, note: String::new(), page: Page::View, sliding: None, fields: [field(), field(), field()] }
     }
 
     pub fn is_busy(&self) -> bool {
         (self.page == Page::SignIn && face::mode() == face::Mode::Enroll)
-            || (self.page == Page::Background && self.previews.len() < ui::THEMES.len())
+            || (self.page == Page::Background && self.previews.len() < ((self.first + 4) * 4).min(ui::THEMES.len()))
+            || (self.page == Page::Themes && self.packs.len() < PACKS.len())
+            || self.page == Page::Time
+    }
+
+    pub fn on_wheel(&mut self, steps: i32) {
+        if self.page == Page::Background {
+            let last = ui::THEMES.len().div_ceil(4).saturating_sub(4) as i32;
+            self.first = (self.first as i32 + steps).clamp(0, last) as usize;
+        }
     }
 
     fn page_rect(i: usize) -> (isize, isize, usize, usize) {
@@ -623,11 +643,17 @@ impl Settings {
                 }
             }
             Page::Background => {
-                for i in 0..ui::THEMES.len() {
-                    v.push(Control { x: X0 + (i % 4) as isize * 188, y: 62 + (i / 4) as isize * 130, w: 176, h: 99, act: Act::Background(i) });
+                for i in (self.first * 4..ui::THEMES.len()).take(16) {
+                    v.push(Control { x: X0 + (i % 4) as isize * 188, y: 62 + (i / 4 - self.first) as isize * 130, w: 176, h: 99, act: Act::Background(i) });
                 }
                 choices(&mut v, 624, 82, &[Act::Slideshow(0), Act::Slideshow(1), Act::Slideshow(10), Act::Slideshow(60)]);
             }
+            Page::Themes => {
+                for i in 0..PACKS.len() {
+                    v.push(Control { x: X0 + (i % 3) as isize * 250, y: 96 + (i / 3) as isize * 182, w: 236, h: 133, act: Act::Theme(i) });
+                }
+            }
+            Page::Time => choices(&mut v, row_y(3) + 3, 110, &[Act::Clock(false), Act::Clock(true)]),
             Page::Appearance => {
                 v.push(switch(0, Act::Flag(&ui::LIGHT, false)));
                 for i in 0..=ui::ACCENTS.len() {
@@ -637,7 +663,6 @@ impl Settings {
                 v.push(switch(2, Act::Flag(&prefs::GLASS, false)));
                 v.push(switch(3, Act::Flag(&prefs::FORGE, false)));
                 v.push(switch(4, Act::Flag(&prefs::HOME_WEATHER, false)));
-                v.push(switch(5, Act::Flag(&prefs::CLOCK_24, false)));
             }
             Page::Display => {
                 v.push(slider(0, Act::Brightness));
@@ -674,6 +699,8 @@ impl Settings {
     fn chosen(act: Act) -> bool {
         match act {
             Act::View(i) => prefs::VIEW.load(Ordering::Relaxed) == i,
+            Act::Theme(i) => PACKS[i].on(),
+            Act::Clock(long) => prefs::CLOCK_24.load(Ordering::Relaxed) == long,
             Act::Background(i) => i == ui::theme_index(),
             Act::Slideshow(m) => prefs::SLIDESHOW.load(Ordering::Relaxed) == m,
             Act::Flag(f, opposite) => f.load(Ordering::Relaxed) != opposite,
@@ -691,6 +718,8 @@ impl Settings {
     fn choose(&mut self, act: Act) {
         match act {
             Act::View(i) => prefs::VIEW.store(i, Ordering::Relaxed),
+            Act::Theme(i) => PACKS[i].choose(),
+            Act::Clock(long) => prefs::CLOCK_24.store(long, Ordering::Relaxed),
             Act::Background(i) => ui::set_theme(i),
             Act::Slideshow(m) => prefs::SLIDESHOW.store(m, Ordering::Relaxed),
             Act::Flag(f, _) => {
@@ -914,7 +943,14 @@ impl Settings {
             if on || ui::hovered(x, y, w, h) {
                 c.rrect(x, y, w, h, 4, Color::hex(if on { 0x32353b } else { 0x292c30 }), 255);
             }
-            ui::glyph(c, x + 12, y + 9, *symbol, if on { ui::accent() } else { MUTED });
+            let ink = if on { ui::accent() } else { MUTED };
+            if *page == Page::Time {
+                c.rrect_outline(x + 13, y + 10, 18, 18, 9, ink, 255);
+                c.stroke(x + 22, y + 14, x + 22, y + 19, 1, ink);
+                c.stroke(x + 22, y + 19, x + 26, y + 21, 1, ink);
+            } else {
+                ui::glyph(c, x + 12, y + 9, *symbol, ink);
+            }
             font::draw(c, x + 44, y + 9, name, 14, if on { Weight::Semibold } else { Weight::Regular }, ui::WHITE);
             if on {
                 font::draw(c, X0, 18, name, 24, Weight::Semibold, ui::WHITE);
@@ -926,15 +962,28 @@ impl Settings {
                 font::draw(c, X0, 372, "The right-click menu on the desktop and the command view switch it too.", 14, Weight::Regular, MUTED);
             }
             Page::Background => self.render_background(c),
+            Page::Themes => {
+                font::draw(c, X0, 58, "Background, accent, windows and terminal that belong together.", 14, Weight::Regular, MUTED);
+                // one card a frame, so that the window stays quick
+                if self.packs.len() < PACKS.len() {
+                    self.packs.push(PACKS[self.packs.len()].picture(236, 133));
+                }
+            }
+            Page::Time => {
+                c.rrect(X0, 76, PAGE_W, 168, 8, CARD, 255);
+                let (h, m, s) = time::rtc_time();
+                font::draw(c, X0 + 32, 98, &prefs::time_text(h, m, Some(s)), 68, Weight::Light, ui::WHITE);
+                font::draw(c, X0 + 34, 194, &desktop::date_text(true), 17, Weight::Regular, MUTED);
+                Self::row(c, row_y(3), "Clock", "Used everywhere: desktop, lock screen, apps and Ferrum AI");
+            }
             Page::Appearance => {
                 Self::row(c, row_y(0), "Light mode", "Windows and panels in light colours");
                 let a = ui::ACCENT.load(Ordering::Relaxed) as usize;
                 let name = if a == 0 { "Automatic, from the background" } else { ui::ACCENTS[(a - 1) % ui::ACCENTS.len()].0 };
                 Self::row(c, row_y(1), "Accent colour", name);
                 Self::row(c, row_y(2), "See-through panels", "Menus and bars show the blurred background");
-                Self::row(c, row_y(3), "Glowing table", "Elements start hot and cool down (Ferrum view)");
+                Self::row(c, row_y(3), "Living atom", "Electrons circle the nucleus (Ferrum view)");
                 Self::row(c, row_y(4), "Weather on the desktop", "Under the clock, or on a card of its own");
-                Self::row(c, row_y(5), "24-hour clock", "Off shows am and pm");
             }
             Page::Display => {
                 Self::row(c, row_y(0), "Brightness", "How bright the whole screen is");
@@ -1007,6 +1056,15 @@ impl Settings {
         let minutes = |m: u32| if m == 0 { String::from("Never") } else { alloc::format!("{m} min") };
         match k.act {
             Act::View(i) => view_card(c, x, y, w, h, i, on, hot),
+            Act::Clock(long) => button(if long { "24-hour" } else { "12-hour" }, on),
+            Act::Theme(i) => {
+                Self::frame(c, k, on, hot);
+                match self.packs.get(i) {
+                    Some(p) => ui::blit_rounded(c, p, x, y, 6),
+                    None => c.rrect(x, y, w, h, 6, CARD, 255),
+                }
+                font::draw(c, x, y + h as isize + 6, PACKS[i].name, 14, if on { Weight::Semibold } else { Weight::Regular }, if on { ui::WHITE } else { MUTED });
+            }
             Act::Slideshow(m) | Act::AutoLock(m) => button(&minutes(m), on),
             Act::TextSize(s) => button(&alloc::format!("{s}"), on),
             Act::Cursor(i) => button(["Block", "Bar", "Underline"][i as usize % 3], on),
@@ -1064,15 +1122,25 @@ impl Settings {
     }
 
     fn render_background(&mut self, c: &mut Canvas) {
-        // two pictures a frame: decoding all sixteen at once would stall the screen
-        for t in ui::THEMES.iter().skip(self.previews.len()).take(2) {
+        // two pictures a frame, only the ones in view: decoding all would stall the screen
+        let need = ((self.first + 4) * 4).min(ui::THEMES.len());
+        for t in ui::THEMES[..need].iter().skip(self.previews.len()).take(2) {
             let mut p = Canvas::new(176, 99, t.top);
             ui::wallpaper(&mut p, t);
             self.previews.push(p);
         }
         let t = ui::theme();
         let about = if t.caption.is_empty() { "Painted for Ferrum" } else { t.caption };
-        font::draw(c, X0, 588, about, 13, Weight::Regular, MUTED);
+        font::draw(c, X0, 588, &font::fit(about, 13, Weight::Regular, 560), 13, Weight::Regular, MUTED);
+        let (all, seen) = (ui::THEMES.len(), (self.first * 4 + 16).min(ui::THEMES.len()));
+        let text = alloc::format!("{} to {seen} of {all}", self.first * 4 + 1);
+        font::draw(c, X0 + PAGE_W as isize - font::width(&text, 13, Weight::Regular) as isize, 588, &text, 13, Weight::Regular, ui::WHITE);
+        let rows = all.div_ceil(4) as isize;
+        if rows > 4 {
+            let bar = 520 * 4 / rows;
+            c.rrect(X0 + PAGE_W as isize + 10, 62, 5, 510, 2, CARD, 255);
+            c.rrect(X0 + PAGE_W as isize + 10, 62 + (510 - bar) * self.first as isize / (rows - 4), 5, bar as usize, 2, Color::hex(0x6a707a), 255);
+        }
         font::draw(c, X0, 631, "Change the background every", 15, Weight::Semibold, ui::WHITE);
     }
 
@@ -1113,6 +1181,79 @@ impl Settings {
     }
 }
 
+/// A look for the whole system in one click.
+struct Pack {
+    name: &'static str,
+    background: &'static str,
+    /// position in ui::ACCENTS plus one; 0 = from the background
+    accent: u8,
+    light: bool,
+    terminal: &'static str,
+}
+
+const fn pack(name: &'static str, background: &'static str, accent: u8, light: bool, terminal: &'static str) -> Pack {
+    Pack { name, background, accent, light, terminal }
+}
+
+const PACKS: [Pack; 9] = [
+    pack("Ferrum", "Melas", 0, false, "Forge"),
+    pack("Cosmos", "Cosmic cliffs", 1, false, "Gruvbox"),
+    pack("Aurora", "Southern lights", 3, false, "Phosphor"),
+    pack("City night", "Skyline", 6, false, "Nord"),
+    pack("Saturn", "Saturn", 2, false, "Amber"),
+    pack("Petals", "Petals", 7, false, "Forge"),
+    pack("Paper", "Slip face", 5, true, "Paper"),
+    pack("Lagoon", "Bahamas", 5, true, "Nord"),
+    pack("Sunset", "Dunes", 1, true, "Solarized"),
+];
+
+impl Pack {
+    fn background(&self) -> usize {
+        ui::THEMES.iter().position(|t| t.name == self.background).unwrap_or(0)
+    }
+
+    fn scheme(&self) -> usize {
+        term::SCHEMES.iter().position(|s| s.name == self.terminal).unwrap_or(0)
+    }
+
+    fn on(&self) -> bool {
+        ui::theme_index() == self.background()
+            && ui::ACCENT.load(Ordering::Relaxed) == self.accent
+            && ui::LIGHT.load(Ordering::Relaxed) == self.light
+            && term::SCHEME.load(Ordering::Relaxed) == self.scheme()
+    }
+
+    fn choose(&self) {
+        ui::set_theme(self.background());
+        ui::ACCENT.store(self.accent, Ordering::Relaxed);
+        ui::LIGHT.store(self.light, Ordering::Relaxed);
+        term::SCHEME.store(self.scheme(), Ordering::Relaxed);
+    }
+
+    /// The background with a window and a terminal in the pack's colours.
+    fn picture(&self, w: usize, h: usize) -> Canvas {
+        let t = &ui::THEMES[self.background()];
+        let mut p = Canvas::new(w, h, t.top);
+        ui::wallpaper(&mut p, t);
+        let accent = if self.accent == 0 { t.accent } else { Color::hex(ui::ACCENTS[self.accent as usize - 1].1) };
+        let (body, bar, line) = if self.light { (0xf4f5f7, 0xe3e6ea, 0xb4bac3) } else { (0x202226, 0x2a2d32, 0x565b63) };
+        p.shadow(24, 22, 118, 72, 5, 8, 120);
+        p.rrect(24, 22, 118, 72, 5, Color::hex(body), 255);
+        p.rrect(24, 22, 118, 13, 5, Color::hex(bar), 255);
+        for (i, wide) in [70usize, 92, 54].into_iter().enumerate() {
+            p.rrect(34, 44 + i as isize * 10, wide, 4, 2, Color::hex(line), 255);
+        }
+        p.rrect(34, 76, 34, 11, 3, accent, 255);
+        let s = &term::SCHEMES[self.scheme()];
+        p.shadow(120, 58, 96, 56, 5, 8, 130);
+        p.rrect(120, 58, 96, 56, 5, Color::hex(s.bg), 255);
+        for (i, (col, wide)) in [(s.ember, 26usize), (s.text, 66), (s.ok, 44), (s.dim, 56)].into_iter().enumerate() {
+            p.rrect(130, 69 + i as isize * 10, wide, 4, 2, Color::hex(col), 255);
+        }
+        p
+    }
+}
+
 impl Drop for Settings {
     fn drop(&mut self) {
         // closing the window while a face is being saved switches the camera off
@@ -1133,13 +1274,27 @@ fn view_card(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, i: u8, on: 
     let hot_iron = crate::elements::HOT;
     match i {
         0 => {
-            // the rail and the table
-            p.fill_rect(0, 0, 9, ph, bar);
-            p.fill_rect(2, 3, 5, 5, hot_iron);
-            for e in crate::elements::TABLE.iter() {
-                let (tx, ty) = (22 + e.col as isize * 15, 22 + e.row as isize * 15);
-                p.fill_rect(tx, ty, 13, 13, if e.symbol == "Te" { hot_iron } else { e.group.color() });
+            // the rail, the nucleus and its electrons
+            p.fill_rect(0, 0, pw, ph, Color::hex(0x101a26));
+            p.rrect(5, 8, 8, 34, 4, Color::hex(0x5a6675), 255);
+            p.rrect(5, ph as isize - 42, 8, 34, 4, Color::hex(0x5a6675), 255);
+            let (cx, cy) = (pw as isize / 2 + 6, ph as isize / 2);
+            for (rx, ry, n) in [(34.0, 21.0, 2), (58.0, 35.0, 8), (82.0, 48.0, 14)] {
+                let at = |i: usize, of: usize| {
+                    let a = i as f32 * 2.0 * core::f32::consts::PI / of as f32 + 0.35;
+                    ((cx * 16) + (ui::cos(a) * rx * 16.0) as isize, (cy * 16) + (ui::sin(a) * ry * 16.0) as isize)
+                };
+                for i in 0..48 {
+                    let (a, b) = (at(i, 48), at(i + 1, 48));
+                    ui::capsule16(&mut p, a.0, a.1, b.0, b.1, 16, Color::hex(0x6d7d8f), 160);
+                }
+                for i in 0..n {
+                    let (x, y) = at(i, n);
+                    p.disc(x / 16, y / 16, 4, Color::hex([0x3b9cf0, 0xb06be8, 0xf0b429, 0x3fbf8f][i % 4]), 255);
+                }
             }
+            p.disc(cx, cy, 13, hot_iron, 255);
+            p.disc(cx - 3, cy - 4, 6, Color::hex(0xff9a45), 255);
         }
         1 => {
             // icons, a window and the taskbar
@@ -1176,7 +1331,7 @@ fn view_card(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, i: u8, on: 
     }
     let i = i as usize % prefs::VIEWS.len();
     font::draw(c, x + 14, y + 144, prefs::VIEWS[i].1, 17, Weight::Semibold, ui::WHITE);
-    let about = ["The original: a table of elements and a slim rail", "Taskbar, start menu and icons on the desktop", "Menu bar on top, dock below, round window buttons"][i];
+    let about = ["An atom of iron: your apps are its electrons", "Taskbar, start menu and icons on the desktop", "Menu bar on top, dock below, round window buttons"][i];
     for (k, line) in font::wrap(about, 13, Weight::Regular, w - 28).iter().enumerate() {
         font::draw(c, x + 14, y + 172 + k as isize * 19, line, 13, Weight::Regular, MUTED);
     }

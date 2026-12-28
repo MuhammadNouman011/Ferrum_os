@@ -252,7 +252,7 @@ impl Clock {
         hand(m, 100.0, 0.0, 6, Color::hex(0x23262e));
         hand(s, 108.0, 20.0, 2, Color::hex(0xe4572e));
         c.disc(cx, cy, 6, Color::hex(0xe4572e), 255);
-        let t = format!("{hh:02}:{mm:02}:{ss:02}");
+        let t = crate::prefs::time_text(hh, mm, Some(ss));
         font::centered(c, cx - 150, 300, 376, &t, 34, Weight::Light, ui::WHITE);
         font::centered(c, cx - 150, 300, 424, &desktop::date_text(true), 15, Weight::Regular, ui::MUTED);
 

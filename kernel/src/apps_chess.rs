@@ -517,8 +517,8 @@ impl Chess {
         let diff = self.pos.sq.iter().map(|&v| VALUE[v.unsigned_abs() as usize] * v.signum() as i32).sum::<i32>() / 100;
         let mat = match diff {
             0 => String::from("Material is even"),
-            d if d > 0 => format!("You are {d} points ahead"),
-            d => format!("The computer is {} points ahead", -d),
+            d if d > 0 => format!("You are {d} {} ahead", if d == 1 { "point" } else { "points" }),
+            d => format!("The computer is {} {} ahead", -d, if d == -1 { "point" } else { "points" }),
         };
         font::draw(c, sx, oy + 206, &mat, 14, Weight::Regular, dim);
         font::draw(c, sx, oy + 8 * cell - 46, &format!("You {}   Computer {}", self.wins[0], self.wins[1]), 15, Weight::Semibold, ui::WHITE);

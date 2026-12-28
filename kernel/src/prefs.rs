@@ -133,9 +133,26 @@ pub fn save_changes() {
 /// "21:05", or "9:05 pm" when the 12-hour clock is chosen.
 pub fn clock_text() -> String {
     let (h, m, _) = crate::time::rtc_time();
-    if CLOCK_24.load(Relaxed) {
-        alloc::format!("{h:02}:{m:02}")
-    } else {
-        alloc::format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "am" } else { "pm" })
+    time_text(h, m, None)
+}
+
+/// A time of day in the chosen form, with or without seconds.
+pub fn time_text(h: u8, m: u8, sec: Option<u8>) -> String {
+    let long = CLOCK_24.load(Relaxed);
+    let mut s = if long { alloc::format!("{h:02}:{m:02}") } else { alloc::format!("{}:{m:02}", (h + 11) % 12 + 1) };
+    if let Some(sec) = sec {
+        let _ = write!(s, ":{sec:02}");
+    }
+    if !long {
+        s.push_str(if h < 12 { " am" } else { " pm" });
+    }
+    s
+}
+
+/// The same for a time written as "21:05".
+pub fn retime(t: &str) -> String {
+    match t.split_once(':').map(|(h, m)| (h.parse::<u8>(), m.parse::<u8>())) {
+        Some((Ok(h), Ok(m))) if h < 24 => time_text(h, m, None),
+        _ => String::from(t),
     }
 }

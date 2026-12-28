@@ -198,8 +198,9 @@ impl Chat {
             let ink = if mine { Color::hex(0x17120c) } else { ui::WHITE };
             let sub = if mine { Color::hex(0x4a3420) } else { ui::MUTED };
             font::draw(c, bx + 16, y + 8, if mine { "You" } else { &m.name }, 12, Weight::Semibold, sub);
-            let tw = font::width(&m.time, 11, Weight::Regular) as isize;
-            font::draw(c, bx + bw as isize - 16 - tw, y + 9, &m.time, 11, Weight::Regular, sub);
+            let time = crate::prefs::retime(&m.time);
+            let tw = font::width(&time, 11, Weight::Regular) as isize;
+            font::draw(c, bx + bw as isize - 16 - tw, y + 9, &time, 11, Weight::Regular, sub);
             for (i, l) in lines.iter().enumerate() {
                 font::draw(c, bx + 16, y + 26 + i as isize * 21, l, 15, Weight::Regular, ink);
             }
