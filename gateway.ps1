@@ -62,45 +62,52 @@ function Send-Text($ctx, [int]$status, [string]$contentType, [string]$body, [str
 
 # Ferrum AI asks a free online language model (Pollinations, no account or key)
 # through this helper. Only the question and the last few chat lines are sent.
+# The model may end its answer with one "DO:" line; the kernel checks it against a
+# short list of harmless things (kernel/src/ai.rs) and ignores anything else.
 $aiSystem = "You are Ferrum AI, the assistant built into Ferrum OS, an x86-64 operating system written from scratch in Rust " +
-    "(preemptive scheduler, paging, its own TCP/IP stack, web browser, firewall). Answer clearly and helpfully in plain text: " +
-    "no markdown, no tables, no code fences. Keep answers under 150 words unless asked for more. " +
-    "If the user writes in Roman Urdu, answer in Roman Urdu."
+    "(preemptive scheduler, paging, its own TCP/IP stack, web browser, firewall). Answer clearly and helpfully. " +
+    "You may use **bold**, ## headings, lists with - or 1. and ``` code blocks; no tables, links, emoji or LaTeX. " +
+    "Keep answers under 170 words unless asked for more. If the user writes in Roman Urdu, answer in Roman Urdu. " +
+    "Only when the user asks you to do something on the computer, say it in one short sentence and end with one last line, exactly one of: " +
+    "DO: open APP (terminal files browser notes calculator paint games clock weather settings tasks lab security network music chat camera) | " +
+    "DO: run CMD (ps mem uptime date ls banker disksim memalloc pagesim philo) | DO: search WORDS | DO: view windows | DO: view mac | DO: view ferrum | " +
+    "DO: light | DO: dark | DO: clock 12 | DO: clock 24 | DO: background | DO: lock. If a request needs an app, choose the best one yourself and open it, do not ask back (drawing: DO: open paint). For a question, never write a DO line."
 
 function Ask-AI([string]$q, [string]$ctx) {
+    # the service answers 404 to addresses that contain program code, so the lines from
+    # before lose their brackets and slashes, and the question too if it is refused
+    $code = '[^\w\s.,:!?''"()+*=%-]'
+    $ctx = $ctx -replace $code, " "
     $prompt = $q
     if ($ctx) { $prompt = "Conversation so far:`n$ctx`n`nUser: $q" }
     if ($prompt.Length -gt 1800) { $prompt = $prompt.Substring($prompt.Length - 1800) }
-    $u = "https://text.pollinations.ai/" + [Uri]::EscapeDataString($prompt) +
-         "?model=openai&private=true&system=" + [Uri]::EscapeDataString($aiSystem)
-    $r = Invoke-WebRequest -Uri $u -UseBasicParsing -UserAgent $agent -TimeoutSec 45
+    for ($try = 1; ; $try++) {
+        $u = "https://text.pollinations.ai/" + [Uri]::EscapeDataString($prompt) +
+             "?model=openai&private=true&system=" + [Uri]::EscapeDataString($aiSystem)
+        try {
+            $r = Invoke-WebRequest -Uri $u -UseBasicParsing -UserAgent $agent -TimeoutSec 20
+            break
+        } catch {
+            $status = [int]$_.Exception.Response.StatusCode
+            if ($try -ge 4 -or $status -notin 404, 429, 503) { throw }
+            # 503 and 429: the free service is busy for a moment
+            if ($status -eq 404) { $prompt = $prompt -replace $code, " " } else { Start-Sleep -Milliseconds 1800 }
+        }
+    }
     $t = [string]$r.Content
-    # plain text for Ferrum's renderer: drop markdown emphasis and headings
-    $t = [regex]::Replace($t, '\*\*|__|`+', "")
-    $t = [regex]::Replace($t, "(?m)^#+\s*", "")
-    $t = [regex]::Replace($t, "(?m)^\s*[-*]\s+", "- ")
     return $t.Trim()
 }
 
 # full web pages through a headless Edge/Chrome (see gateway-browser.ps1)
 . (Join-Path $PSScriptRoot "gateway-browser.ps1")
-Stop-RbBrowser
-# webcam pictures for face sign-in (see gateway-camera.ps1)
+Start-RbBrowser $listener
+# webcam pictures for face sign-in and the Camera app (see gateway-camera.ps1)
 . (Join-Path $PSScriptRoot "gateway-camera.ps1")
 Stop-OldCamera
 
 try {
 while ($listener.IsListening) {
-    $ctx = $listener.GetContext()
-    if ($ctx.Request.Url.AbsolutePath.StartsWith("/rb/")) {
-        try {
-            Invoke-RbRequest $ctx
-        } catch {
-            Write-Host "  page renderer: $($_.Exception.Message)" -ForegroundColor Red
-            try { Send-Text $ctx 503 "text/plain" ("Renderer error: " + $_.Exception.Message) $null } catch {}
-        }
-        continue
-    }
+    $ctx = [FerrumWeb]::Next()
     if ($ctx.Request.Url.AbsolutePath.StartsWith("/cam/")) {
         try {
             Invoke-CamRequest $ctx

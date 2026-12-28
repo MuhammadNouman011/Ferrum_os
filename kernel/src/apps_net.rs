@@ -1,14 +1,13 @@
-//! The internet-age apps: Ferrum Browser, Ferrum AI, Security Center, Network.
+//! The internet-age apps: Ferrum Browser, Security Center, Network.
 //!
-//! All four lay themselves out from the window size, so they also work
+//! All three lay themselves out from the window size, so they also work
 //! maximised. Slow work (downloads, AI web lookups, pings) runs in its own
 //! kernel process; the app only polls a shared "job" so the desktop never
 //! freezes.
 
-use crate::ai;
 use crate::canvas::Canvas;
-use crate::desktop::{self, AppKind};
-use crate::gfx::{palette, Color, FontSize};
+use crate::desktop;
+use crate::gfx::{Color, FontSize};
 use crate::font::{self, Weight};
 use crate::html;
 use crate::keyboard::Key;
@@ -130,16 +129,41 @@ const TILE_W: usize = 112;
 const TILE_H: usize = 96;
 /// new-tab page shortcuts: name, address, tile colour
 const SHORTCUTS: [(&str, &str, u32); 8] = [
+    ("Google", "https://www.google.com", 0x4285f4),
     ("Wikipedia", "https://en.wikipedia.org/wiki/Main_Page", 0x3c4043),
     ("Hacker News", "https://news.ycombinator.com", 0xff6600),
     ("NPR News", "https://text.npr.org", 0x2a6ebb),
-    ("CNN Lite", "https://lite.cnn.com", 0xcc0000),
+    ("GitHub", "https://github.com", 0x24292f),
     ("68k.news", "http://68k.news", 0x6b4fbb),
-    ("Search", "search:", 0xde5833),
     ("Rust", "https://en.wikipedia.org/wiki/Rust_(programming_language)", 0xb7410e),
     ("About", "ferrum://about", 0x188038),
 ];
 const HOME: &str = "ferrum://home";
+/// Sites that open by their name alone; anything else without a dot is searched for.
+const SITES: [(&str, &str); 22] = [
+    ("google", "https://www.google.com"),
+    ("youtube", "https://www.youtube.com"),
+    ("facebook", "https://www.facebook.com"),
+    ("instagram", "https://www.instagram.com"),
+    ("whatsapp", "https://web.whatsapp.com"),
+    ("gmail", "https://mail.google.com"),
+    ("github", "https://github.com"),
+    ("wikipedia", "https://www.wikipedia.org"),
+    ("linkedin", "https://www.linkedin.com"),
+    ("twitter", "https://x.com"),
+    ("reddit", "https://www.reddit.com"),
+    ("amazon", "https://www.amazon.com"),
+    ("daraz", "https://www.daraz.pk"),
+    ("netflix", "https://www.netflix.com"),
+    ("yahoo", "https://www.yahoo.com"),
+    ("bing", "https://www.bing.com"),
+    ("chatgpt", "https://chatgpt.com"),
+    ("claude", "https://claude.ai"),
+    ("stackoverflow", "https://stackoverflow.com"),
+    ("w3schools", "https://www.w3schools.com"),
+    ("geeksforgeeks", "https://www.geeksforgeeks.org"),
+    ("rust", "https://www.rust-lang.org"),
+];
 
 struct Loaded {
     url: String,
@@ -178,6 +202,8 @@ pub struct Tab {
     tab_id: u32,
     /// the address bar was just focused: the first key replaces its text (like Chrome)
     addr_fresh: bool,
+    /// the mouse on a full web page, in page coordinates
+    pointer: (isize, isize),
 }
 
 const HOME_HTML: &str = r#"<title>Ferrum Start</title>
@@ -186,7 +212,7 @@ const HOME_HTML: &str = r#"<title>Ferrum Start</title>
 <p><b>Type a web address or a search in the bar above and press Enter.</b></p>
 <h2>Quick links</h2>
 <ul>
-<li><a href="search:operating system">Search</a> - Wikipedia search (via the HTTPS gateway) or FrogFind</li>
+<li><a href="search:operating system">Search</a> - Google, or Wikipedia when only text pages are available</li>
 <li><a href="https://en.wikipedia.org/wiki/Operating_system">Wikipedia: Operating system</a></li>
 <li><a href="https://en.wikipedia.org/wiki/Rust_(programming_language)">Wikipedia: Rust (programming language)</a></li>
 <li><a href="http://frogfind.com">FrogFind</a> - a search engine for simple browsers (plain HTTP)</li>
@@ -230,6 +256,7 @@ impl Tab {
             web: None,
             tab_id: webview::new_id(),
             addr_fresh: false,
+            pointer: (0, 0),
         };
         b.navigate(String::from(HOME), true);
         b
@@ -259,7 +286,7 @@ impl Tab {
     }
 
     fn loading(&self) -> bool {
-        self.job.is_some() || self.web.as_ref().map(|w| w.loading()).unwrap_or(false)
+        self.job.is_some() || self.web.as_ref().map(|w| w.loading(crate::interrupts::ticks())).unwrap_or(false)
     }
 
     /// Turns whatever was typed into a URL, a search or an internal page.
@@ -268,7 +295,10 @@ impl Tab {
         if t.starts_with("ferrum://") || t.starts_with("search:") || t.starts_with("http://") || t.starts_with("https://") {
             return String::from(t);
         }
-        let looks_like_host = !t.contains(' ') && t.contains('.') && t.len() > 3;
+        if let Some((_, url)) = SITES.iter().find(|(name, _)| t.eq_ignore_ascii_case(name)) {
+            return String::from(*url);
+        }
+        let looks_like_host = !t.contains(' ') && t.contains('.') && !t.ends_with('.') && !t.starts_with('.') && t.len() > 3;
         if looks_like_host {
             alloc::format!("https://{t}")
         } else {
@@ -281,7 +311,7 @@ impl Tab {
         // full pages (pictures, styles, scripts) when the host can render them
         if !target.starts_with("ferrum://") && net::UP.load(Ordering::Relaxed) && !webview::UNAVAILABLE.load(Ordering::Relaxed) {
             let url = match target.strip_prefix("search:") {
-                Some(q) => alloc::format!("https://en.wikipedia.org/w/index.php?search={}", net::url_encode(q)),
+                Some(q) => alloc::format!("https://www.google.com/search?q={}", net::url_encode(q)),
                 None => target.clone(),
             };
             let now = crate::interrupts::ticks();
@@ -408,7 +438,8 @@ impl Tab {
 
     pub fn scroll_by(&mut self, d: isize) {
         if let Some(w) = &mut self.web {
-            w.scroll(d);
+            let (x, y) = self.pointer;
+            w.scroll(d, x, y, crate::interrupts::ticks());
             return;
         }
         self.want = (self.want as isize + d).clamp(0, self.max_scroll() as isize) as usize;
@@ -708,7 +739,16 @@ impl Tab {
     fn render_web(&mut self, c: &mut Canvas) {
         let (w, h) = (c.w, c.h);
         let now = crate::interrupts::ticks();
-        let ev = self.web.as_mut().unwrap().pump(now, w, self.content_h);
+        // menus and suggestions on the page follow the mouse
+        let at = (ui::PTR_X.load(Ordering::Relaxed), ui::PTR_Y.load(Ordering::Relaxed) - TOOLBAR_H as isize);
+        let web = self.web.as_mut().unwrap();
+        if at != self.pointer && at.0 >= 0 && at.1 >= 0 && at.0 < w as isize - 14 && at.1 < self.content_h as isize {
+            self.pointer = at;
+            if web.frame.is_some() {
+                web.push(Req::Move(at.0, at.1));
+            }
+        }
+        let ev = web.pump(now, w, self.content_h);
         match ev {
             webview::Event::Fallback(e) => {
                 // no renderer: show the page with Ferrum's own engine instead
@@ -726,7 +766,7 @@ impl Tab {
                         self.address.text = f.url.clone();
                     }
                 }
-                if !web.loading() && self.load_started != 0 {
+                if !web.loading(now) && self.load_started != 0 {
                     let secs = now.saturating_sub(self.load_started);
                     self.status = alloc::format!("Done in {}.{} s  -  rendered by the full web engine", secs / 1000, secs / 100 % 10);
                     self.status_until = now + 2000;
@@ -738,7 +778,7 @@ impl Tab {
         c.fill_rect(0, TOOLBAR_H as isize, w, self.content_h, Color::hex(0xffffff));
         let web = self.web.as_ref().unwrap();
         if web.frame.is_some() {
-            web.draw(c, TOOLBAR_H, self.content_h);
+            web.draw(c, TOOLBAR_H, self.content_h, now);
         } else {
             // first load: a calm spinner and the address
             let (cx, cy) = (w as isize / 2, TOOLBAR_H as isize + self.content_h as isize / 2 - 20);
@@ -752,7 +792,7 @@ impl Tab {
             let t = font::fit(&t, 15, Weight::Regular, w.saturating_sub(80));
             font::centered(c, 0, w, cy + 34, &t, 15, Weight::Regular, Color::hex(0x5f6368));
         }
-        let loading = web.loading();
+        let loading = web.loading(now);
         let err = web.error.clone();
         self.draw_toolbar(c);
         if loading {
@@ -863,7 +903,7 @@ impl Tab {
         c.rrect(sx, sy, sw, sh, sh / 2, Color::hex(0xffffff), 255);
         c.rrect_outline(sx, sy, sw, sh, sh / 2, Color::hex(0xdfe1e5), 255);
         search_glass(c, sx + 26, sy + sh as isize / 2, Color::hex(0x9aa0a6), Color::hex(0xffffff));
-        font::draw(c, sx + 48, sy + 14, "Search Wikipedia or type a web address", 16, Weight::Regular, Color::hex(0x70757a));
+        font::draw(c, sx + 48, sy + 14, "Search Google or type a web address", 16, Weight::Regular, Color::hex(0x70757a));
 
         // shortcut tiles
         for (i, (name, _, tint)) in SHORTCUTS.iter().enumerate() {
@@ -954,7 +994,7 @@ impl Tab {
         }
         let room = (ax + aw as isize - tx - 16).max(0) as usize;
         if self.address.text.is_empty() && !focused || (self.is_home() && !focused) {
-            font::draw(c, tx, oy + 7, "Search Wikipedia or type a web address", 15, Weight::Regular, Color::hex(0x70757a));
+            font::draw(c, tx, oy + 7, "Search Google or type a web address", 15, Weight::Regular, Color::hex(0x70757a));
         } else {
             // show the host in dark ink and the rest of the URL in grey, like Chrome
             let full = self.address.text.as_str();
@@ -1267,339 +1307,6 @@ fn fetch(target: &str, progress: &dyn Fn(usize)) -> FetchResult {
     let shown_url = if target.starts_with("search:") { String::from(target) } else { resp.url.to_string() };
     let title = if page.title.is_empty() { resp.url.host.clone() } else { page.title.clone() };
     Ok(Loaded { url: shown_url, title, page, base: Some(resp.url), via: resp.via, status: resp.status })
-}
-
-// ======================================================================================
-// Ferrum AI
-// ======================================================================================
-
-struct Msg {
-    from_user: bool,
-    text: String,
-    source: &'static str,
-}
-
-/// What a background answer job is doing (and what to fall back to).
-enum Pending {
-    /// online model; if it fails, show this offline answer (or look up the topic)
-    Model { fallback: Option<String>, topic: Option<String> },
-    Wikipedia,
-}
-
-pub struct Assistant {
-    input: Field,
-    msgs: Vec<Msg>,
-    job: Option<Shared<Result<String, &'static str>>>,
-    pending: Option<Pending>,
-    job_started: u64,
-    scroll_back: usize,
-}
-
-const SUGGESTIONS: [&str; 6] = [
-    "Check my system",
-    "Am I secure?",
-    "What is a deadlock?",
-    "Explain paging simply",
-    "Open the browser",
-    "Write a haiku about Rust",
-];
-
-const AI_BG: Color = Color::hex(0x1b1d22);
-const CHAT_W: usize = 760;
-
-impl Assistant {
-    pub fn new() -> Self {
-        let mut a = Assistant {
-            input: Field { text: String::new(), focused: true },
-            msgs: Vec::new(),
-            job: None,
-            pending: None,
-            job_started: 0,
-            scroll_back: 0,
-        };
-        a.msgs.push(Msg {
-            from_user: false,
-            text: String::from(
-                "Hi, I'm Ferrum AI. Ask me anything: I answer with an online language model when the network is up, \
-                 and I can check this system, explain OS concepts, run commands and open apps for you.",
-            ),
-            source: "Ferrum AI",
-        });
-        a
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.job.is_some() || self.input.focused
-    }
-
-    /// The last few lines of the chat, for follow-up questions.
-    fn context(&self) -> String {
-        let mut ctx = String::new();
-        for m in self.msgs.iter().rev().skip(1).take(6).collect::<Vec<_>>().iter().rev() {
-            let who = if m.from_user { "User" } else { "Assistant" };
-            let t: String = m.text.chars().take(240).collect();
-            ctx.push_str(&alloc::format!("{who}: {t}\n"));
-        }
-        ctx
-    }
-
-    fn ask(&mut self, q: String) {
-        if q.trim().is_empty() || self.job.is_some() {
-            return;
-        }
-        self.msgs.push(Msg { from_user: true, text: q.clone(), source: "" });
-        let r = ai::think(&q);
-        let local = matches!(r.source, "action" | "calculator" | "live kernel data")
-            || (r.source == "ferrum" && r.ask_web.is_none() && net::UP.load(Ordering::Relaxed) == false);
-        let online = net::UP.load(Ordering::Relaxed);
-        if local || !online || (r.source == "ferrum" && r.ask_web.is_none() && !is_open_question(&q)) {
-            self.msgs.push(Msg { from_user: false, text: r.text, source: label(r.source) });
-            if let Some(topic) = r.ask_web {
-                self.pending = Some(Pending::Wikipedia);
-                self.job_started = crate::interrupts::ticks();
-                self.job = Some(start_job("ai-web", move |_| ai::web_lookup(&topic)));
-            }
-        } else {
-            // ask the online model; keep the offline answer in case it is unreachable
-            let fallback = if r.source == "knowledge base" { Some(r.text) } else { None };
-            self.pending = Some(Pending::Model { fallback, topic: r.ask_web });
-            let ctx = self.context();
-            self.job_started = crate::interrupts::ticks();
-            self.job = Some(start_job("ai-model", move |_| ai::llm(&q, &ctx)));
-        }
-        match r.action {
-            Some(ai::Action::Open(kind)) => desktop::request_open(kind),
-            Some(ai::Action::Command(cmd)) => {
-                desktop::request_open(AppKind::Terminal);
-                task::spawn_kernel("ai-cmd", 6, move || {
-                    crate::tcolor!(palette::EMBER, "\n[Ferrum AI] running '{}'\n", cmd);
-                    crate::shell::execute(&cmd);
-                });
-            }
-            Some(ai::Action::Browse(url)) => {
-                *BROWSE_REQUEST.lock() = Some(url);
-                desktop::request_open(AppKind::Browser);
-            }
-            None => {}
-        }
-        self.scroll_back = 0;
-        while self.msgs.len() > 60 {
-            self.msgs.remove(0);
-        }
-    }
-
-    fn poll(&mut self) {
-        let done = self.job.as_ref().and_then(|j| {
-            let mut g = j.lock();
-            if g.done { g.result.take() } else { None }
-        });
-        let Some(r) = done else { return };
-        self.job = None;
-        match (self.pending.take(), r) {
-            (Some(Pending::Model { .. }), Ok(t)) => self.msgs.push(Msg { from_user: false, text: t, source: "online model" }),
-            (Some(Pending::Model { fallback: Some(f), .. }), Err(_)) => {
-                self.msgs.push(Msg { from_user: false, text: f, source: "offline knowledge" })
-            }
-            (Some(Pending::Model { topic: Some(topic), .. }), Err(_)) => {
-                self.pending = Some(Pending::Wikipedia);
-                self.job_started = crate::interrupts::ticks();
-                self.job = Some(start_job("ai-web", move |_| ai::web_lookup(&topic)));
-            }
-            (Some(Pending::Model { .. }), Err(e)) => self.msgs.push(Msg {
-                from_user: false,
-                text: alloc::format!("I couldn't reach the online model ({e}). Start Ferrum with Ferrum.bat so the gateway helper runs."),
-                source: "Ferrum AI",
-            }),
-            (_, Ok(t)) => self.msgs.push(Msg { from_user: false, text: t, source: "Wikipedia" }),
-            (_, Err(e)) => self.msgs.push(Msg { from_user: false, text: alloc::format!("I couldn't find that online ({e})."), source: "Ferrum AI" }),
-        }
-    }
-
-    pub fn on_wheel(&mut self, steps: i32) {
-        if steps < 0 {
-            self.scroll_back += steps.unsigned_abs() as usize;
-        } else {
-            self.scroll_back = self.scroll_back.saturating_sub(steps as usize);
-        }
-    }
-
-    pub fn on_key(&mut self, key: Key) {
-        match key {
-            Key::Up => self.scroll_back += 1,
-            Key::Down => self.scroll_back = self.scroll_back.saturating_sub(1),
-            _ => {
-                self.input.focused = true;
-                if self.input.key(key) {
-                    let q = core::mem::take(&mut self.input.text);
-                    self.ask(q);
-                }
-            }
-        }
-    }
-
-    fn column(w: usize) -> (isize, usize) {
-        let cw = CHAT_W.min(w.saturating_sub(48));
-        (((w - cw) / 2) as isize, cw)
-    }
-
-    fn chip_rects(&self, w: usize, h: usize) -> Vec<(isize, isize, usize, &'static str)> {
-        let (x0, cw) = Self::column(w);
-        let mut out = Vec::new();
-        let mut x = x0;
-        let mut y = h as isize - INPUT_H as isize - 46;
-        for s in SUGGESTIONS {
-            let cwid = font::width(s, 14, Weight::Regular) + 30;
-            if x + cwid as isize > x0 + cw as isize {
-                x = x0;
-                y -= 42;
-            }
-            out.push((x, y, cwid, s));
-            x += cwid as isize + 8;
-        }
-        out
-    }
-
-    pub fn on_click(&mut self, x: isize, y: isize, w: usize, h: usize) {
-        if self.msgs.len() <= 1 {
-            for (cx, cy, cwid, s) in self.chip_rects(w, h) {
-                if ui::inside(x, y, cx, cy, cwid, 34) {
-                    self.ask(String::from(s));
-                    return;
-                }
-            }
-        }
-        self.input.focused = true;
-    }
-
-    pub fn render(&mut self, c: &mut Canvas) {
-        self.poll();
-        let (w, h) = (c.w, c.h);
-        c.fill(AI_BG);
-        let (x0, cw) = Self::column(w);
-
-        // messages, newest at the bottom, in a centred reading column
-        let chips = if self.msgs.len() <= 1 { self.chip_rects(w, h) } else { Vec::new() };
-        let area_top = 8isize;
-        let area_bot = chips.iter().map(|c| c.1 - 10).min().unwrap_or(h as isize - INPUT_H as isize - 10);
-        let mut y = area_bot - 6;
-        if self.job.is_some() {
-            draw_thinking(c, x0, &mut y, self.job_started);
-        }
-        let mut skipped = 0;
-        for m in self.msgs.iter().rev() {
-            if skipped < self.scroll_back {
-                skipped += 1;
-                continue;
-            }
-            draw_message(c, m, x0, cw, &mut y);
-            if y < area_top {
-                break;
-            }
-        }
-        // the welcome title, while the chat is still empty
-        if self.msgs.len() <= 1 {
-            let t = "What can I help with?";
-            let tw = font::width(t, 30, Weight::Light) as isize;
-            let ty = (y - 90).max(40).min(h as isize / 3);
-            font::draw(c, (w as isize - tw) / 2, ty, t, 30, Weight::Light, ui::WHITE);
-        }
-        for (cx, cy, cwid, s) in chips {
-            let hot = ui::hovered(cx, cy, cwid, 34);
-            c.rrect(cx, cy, cwid, 34, 4, if hot { Color::hex(0x30333b) } else { Color::hex(0x24272d) }, 255);
-            c.rrect_outline(cx, cy, cwid, 34, 17, if hot { ui::accent() } else { Color::hex(0x3a3e46) }, 255);
-            font::draw(c, cx + 15, cy + 7, s, 14, Weight::Regular, ui::TEXT);
-        }
-
-        // the input: a large rounded box with a send button
-        let (bx, by, bw, bh) = (x0, h as isize - INPUT_H as isize + 6, cw, INPUT_H - 22);
-        c.rrect(bx, by, bw, bh, 22, Color::hex(0x26292f), 255);
-        c.rrect_outline(bx, by, bw, bh, 22, if self.input.focused { Color::hex(0x4a4e57) } else { Color::hex(0x34373e) }, 255);
-        let room = bw - 80;
-        let text_y = by + (bh as isize - 20) / 2;
-        if self.input.text.is_empty() {
-            font::draw(c, bx + 22, text_y, "Message Ferrum AI", 15, Weight::Regular, Color::hex(0x8b919c));
-        }
-        let shown = tail_fit(&self.input.text, 15, room);
-        let end = font::draw(c, bx + 22, text_y, &shown, 15, Weight::Regular, ui::WHITE);
-        if self.input.focused && (crate::interrupts::ticks() / 500) % 2 == 0 {
-            c.fill_rect(bx + 23 + end as isize, text_y + 1, 1, 19, ui::WHITE);
-        }
-        // send button
-        let (sx, sy) = (bx + bw as isize - 26, by + bh as isize / 2);
-        let ready = !self.input.text.trim().is_empty() && self.job.is_none();
-        c.disc(sx, sy, 16, if ready { ui::WHITE } else { Color::hex(0x3a3e46) }, 255);
-        let ink = if ready { Color::hex(0x1b1d22) } else { Color::hex(0x8b919c) };
-        c.stroke(sx, sy + 7, sx, sy - 6, 2, ink);
-        c.stroke(sx - 6, sy, sx, sy - 6, 2, ink);
-        c.stroke(sx + 6, sy, sx, sy - 6, 2, ink);
-        let note = "Online answers come from a free language model through the gateway helper; they can be wrong.";
-        let nw = font::width(note, 12, Weight::Regular) as isize;
-        font::draw(c, (w as isize - nw) / 2, h as isize - 18, note, 12, Weight::Regular, Color::hex(0x70757f));
-    }
-}
-
-const INPUT_H: usize = 76;
-
-/// Questions that the offline rules answered with small talk but a model can do better.
-fn is_open_question(q: &str) -> bool {
-    q.split_whitespace().count() > 3
-}
-
-fn label(source: &'static str) -> &'static str {
-    match source {
-        "knowledge base" => "offline knowledge",
-        "live kernel data" => "live kernel data",
-        "calculator" => "calculator",
-        "action" => "Ferrum AI",
-        _ => "Ferrum AI",
-    }
-}
-
-/// A chat message: the user's in a bubble on the right, the assistant's as
-/// plain text on the left under a small avatar (easier to read long answers).
-fn draw_message(c: &mut Canvas, m: &Msg, x0: isize, cw: usize, y: &mut isize) {
-    let lh = 23isize;
-    if m.from_user {
-        let max = cw * 70 / 100;
-        let lines = font::wrap(&m.text, 15, Weight::Regular, max - 32);
-        let bw = lines.iter().map(|l| font::width(l, 15, Weight::Regular)).max().unwrap_or(0) + 32;
-        let bh = lines.len() as isize * lh + 20;
-        *y -= bh;
-        let x = x0 + cw as isize - bw as isize;
-        c.rrect(x, *y, bw, bh as usize, 4, Color::hex(0x30333b), 255);
-        for (i, l) in lines.iter().enumerate() {
-            font::draw(c, x + 16, *y + 9 + i as isize * lh, l, 15, Weight::Regular, ui::WHITE);
-        }
-        *y -= 18;
-    } else {
-        let lines = font::wrap(&m.text, 15, Weight::Regular, cw - 44);
-        let bh = lines.len() as isize * lh + 26;
-        *y -= bh;
-        // avatar
-        c.disc(x0 + 13, *y + 13, 13, ui::accent(), 255);
-        font::draw(c, x0 + 5, *y + 4, "Fe", 11, Weight::Semibold, Color::hex(0x1a1208));
-        for (i, l) in lines.iter().enumerate() {
-            font::draw(c, x0 + 40, *y + i as isize * lh + 2, l, 15, Weight::Regular, Color::hex(0xe3e5e9));
-        }
-        if !m.source.is_empty() {
-            font::draw(c, x0 + 40, *y + bh - 22, m.source, 12, Weight::Regular, Color::hex(0x7d838e));
-        }
-        *y -= 22;
-    }
-}
-
-/// Three dots pulsing while the answer is on its way.
-fn draw_thinking(c: &mut Canvas, x0: isize, y: &mut isize, since: u64) {
-    *y -= 30;
-    c.disc(x0 + 13, *y + 13, 13, ui::accent(), 255);
-    font::draw(c, x0 + 5, *y + 4, "Fe", 11, Weight::Semibold, Color::hex(0x1a1208));
-    let t = crate::interrupts::ticks().saturating_sub(since);
-    for i in 0..3u64 {
-        let phase = (t / 8 + 360 - i * 40) % 120; // 0..120
-        let a = if phase < 60 { 90 + phase * 2 } else { 90 + (120 - phase) * 2 };
-        c.disc(x0 + 44 + i as isize * 14, *y + 13, 4, Color::hex(0xe3e5e9), a.min(255) as u8);
-    }
-    *y -= 22;
 }
 
 // ======================================================================================
