@@ -1,11 +1,12 @@
-# Webcam pictures for Ferrum's face sign-in, loaded by gateway.ps1
+# Webcam pictures for Ferrum's face sign-in and Camera app, loaded by gateway.ps1
 #
-# Ferrum has no camera driver. When it wants to see who is there, a headless
+# Ferrum has no camera driver. When it wants a picture, a headless
 # Edge or Chrome on this PC (its own empty profile, showing one local page)
 # opens the webcam, and Ferrum gets small JPEG pictures of it:
 #
-#   /cam/frame    one 320 x 240 picture; the first one switches the camera on
-#   /cam/stop     switches the camera off
+#   /cam/frame          one 320 x 240 picture; the first one switches the camera on
+#   /cam/frame?w=640    the same, 640 x 480
+#   /cam/stop           switches the camera off
 #
 # Nothing is saved here and nothing leaves this PC. The camera also goes off by
 # itself 4 seconds after the last picture. Requests need the X-Ferrum header,
@@ -21,10 +22,10 @@ $script:camTab = $null
 $camPage = @'
 <!DOCTYPE html><meta charset="utf-8"><title>Ferrum camera</title><script>
 let stream = null, video = null, last = 0;
-const cv = document.createElement('canvas'); cv.width = 320; cv.height = 240;
+const cv = document.createElement('canvas');
 const cx = cv.getContext('2d');
 function stop() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; video = null; }
-async function grab() {
+async function grab(W, H) {
   last = Date.now();
   if (!stream) {
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
@@ -33,14 +34,47 @@ async function grab() {
     await new Promise(r => setTimeout(r, 500));   // let the exposure settle
   }
   last = Date.now();
-  const w = video.videoWidth, h = video.videoHeight, k = Math.max(320 / w, 240 / h);
-  cx.setTransform(-1, 0, 0, 1, 320, 0);           // like a mirror
-  cx.drawImage(video, (320 - w * k) / 2, (240 - h * k) / 2, w * k, h * k);
+  const w = video.videoWidth, h = video.videoHeight, k = Math.max(W / w, H / h);
+  if (cv.width !== W) { cv.width = W; cv.height = H; }
+  cx.setTransform(-1, 0, 0, 1, W, 0);           // like a mirror
+  cx.drawImage(video, (W - w * k) / 2, (H - h * k) / 2, w * k, h * k);
   return cv.toDataURL('image/jpeg', 0.85).split(',')[1];
 }
 setInterval(() => { if (stream && Date.now() - last > 4000) stop(); }, 1000);
 </script>
 '@
+
+$script:rbSeq = 0
+
+# One DevTools command; returns its result (events that arrive meanwhile are skipped).
+function Invoke-Cdp($t, [string]$method, $params) {
+    $script:rbSeq++
+    $id = $script:rbSeq
+    if ($null -eq $params) { $params = @{} }
+    $json = @{ id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 8 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $cts = New-Object Threading.CancellationTokenSource 30000
+    $t.ws.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).Wait()
+    $buf = New-Object byte[] 262144
+    while ($true) {
+        $ms = New-Object IO.MemoryStream
+        do {
+            $r = $t.ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $cts.Token).Result
+            $ms.Write($buf, 0, $r.Count)
+        } while (-not $r.EndOfMessage)
+        $text = [Text.Encoding]::UTF8.GetString($ms.ToArray())
+        if ($text.StartsWith("{`"id`":$id,")) {
+            $o = $text | ConvertFrom-Json
+            if ($o.error) { throw ("{0}: {1}" -f $method, $o.error.message) }
+            return $o.result
+        }
+    }
+}
+
+function Get-RbValue($t, [string]$js) {
+    $r = Invoke-Cdp $t "Runtime.evaluate" @{ expression = $js; returnByValue = $true }
+    return $r.result.value
+}
 
 function Stop-Camera {
     if ($script:camTab) { try { $script:camTab.ws.Dispose() } catch {} }
@@ -60,7 +94,7 @@ function Start-Camera {
     if ($script:camTab -and $script:camTab.ws.State -eq [Net.WebSockets.WebSocketState]::Open) { return }
     Stop-Camera
     $exe = Find-RbExe
-    if (-not $exe) { throw "Face sign-in needs Microsoft Edge or Google Chrome on this PC" }
+    if (-not $exe) { throw "The camera needs Microsoft Edge or Google Chrome on this PC" }
     New-Item -ItemType Directory -Force $camProfile | Out-Null
     $page = Join-Path $camProfile "camera.html"
     [IO.File]::WriteAllText($page, $camPage)
@@ -96,9 +130,9 @@ function Invoke-CamRequest($ctx) {
         Write-Host "  camera off"
         return
     }
-    if (-not $script:camTab) { Write-Host "  camera on (face sign-in)" -ForegroundColor DarkYellow }
+    if (-not $script:camTab) { Write-Host "  camera on" -ForegroundColor DarkYellow }
     Start-Camera
-    $r = Invoke-Cdp $script:camTab "Runtime.evaluate" @{ expression = "grab()"; awaitPromise = $true; returnByValue = $true }
+    $r = Invoke-Cdp $script:camTab "Runtime.evaluate" @{ expression = $(if ($ctx.Request.QueryString["w"] -eq "640") { "grab(640,480)" } else { "grab(320,240)" }); awaitPromise = $true; returnByValue = $true }
     if ($r.exceptionDetails) {
         $why = [string]$r.exceptionDetails.exception.description
         Stop-Camera
