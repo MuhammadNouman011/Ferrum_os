@@ -20,7 +20,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 ## Highlights
 
-- **An atom that boots:** iron has 26 electrons. While the kernel starts they leave the glowing core and fill the shells (2, 8, 14, 2), and the last one arrives when everything is ready; on shutdown they fall back and the iron cools (BIOS or UEFI)
+- **An atom that boots:** the boot loader shows a cold tile of iron that heats up as the kernel is read from the disk (BIOS, 1080p). Then its 26 electrons fly out and fill the shells (2, 8, 14, 2) in 3D, sparks fly, and the view moves through the atom to the lock screen; on shutdown the electrons fall back and the iron cools
 - **Preemptive multitasking** with live-switchable Round Robin and Priority (with aging) schedulers
 - **Real user mode:** programs run in ring 3 and talk to the kernel through `int 0x80` system calls
 - **A page table per process and an ELF loader:** `run primes.elf` loads a 64-bit ELF file from FerrumFS into a fresh address space; `vmmap <pid>` shows that process's pages, and two copies of `whereami.elf` show the same addresses backed by different memory
@@ -28,13 +28,16 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 - **Networking from the wire up:** PCI bus scan, an RTL8139 network card driver, and TCP/IP (smoltcp) with DNS, ICMP and HTTP
 - **Ferrum Browser:** tabs and an omnibox. With the gateway running, pages appear in full (pictures, styles, scripts): a headless Edge or Chrome on the host renders them, and Ferrum shows the result and sends back clicks, scrolling and typing. Without it, Ferrum's own HTML engine (tokenizer, entities, proportional-font layout) shows text, links and structure
 - **Cyber security:** a packet-filtering firewall, intrusion detection, an audit log, a lock screen with a password and face sign-in, and SHA-256, HMAC and ChaCha20 written from scratch
-- **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway), and offline still reads live kernel data, runs commands in plain English and explains OS topics
-- **A periodic table instead of a start menu (Ferrum view):** Ferrum is iron, element 26, so its home screen is a table of 40 elements: every app, game and OS Lab experiment. Type a symbol, a number or a name and press Enter (`te` opens the Terminal); running apps glow like hot iron, and pointing at a tile tells what it does and what it is doing right now. The clock and the weather sit in the gap that every periodic table has
-- **Three desktops in one:** choose in Settings > View how the system looks and works. **Windows style** (the default) has a taskbar, a start menu and desktop icons, **Ferrum** has the table of elements and a slim rail, **Mac style** has a menu bar, a dock that grows under the mouse and round window buttons. It switches at once, open windows stay open, and the choice is kept after a restart
+- **Ferrum AI:** a chat assistant that answers anything through a free online language model (via the gateway) with headings, lists and code, and that works the desktop for you: "take a photo", "switch to dark mode", "use the 12 hour clock", in English or Roman Urdu. **Fero**, a cartoon robot, stands above the chat: it follows the mouse, thinks, talks, falls asleep and tells jokes. Offline it still reads live kernel data, runs commands and explains OS topics
+- **Camera:** live pictures from the PC's webcam with seven looks (molten iron, blueprint, mosaic, one made of terminal letters), a self-timer and a small gallery. It goes on only when you press the button, off when the window is hidden, and pictures stay on this computer
+- **A lock screen made of iron:** every letter of the password becomes an electron that flies onto the shells of an atom; a wrong password makes it lose them all
+- **The desktop is an atom (Ferrum view):** Ferrum is iron, and an iron atom has 26 electrons on four shells (2, 8, 14 and 2). So has this home screen: apps and OS Lab experiments slowly circle a glowing nucleus that shows the time and the weather. Point at one and it stops, grows, and the nucleus tells what it does and what it is doing right now; running apps glow. Two arcs around the nucleus show processor and memory, sparks fly when the processor is busy, and the mouse wheel spins the atom. Type a symbol, a number or a name and press Enter (`te` opens the Terminal, `cs` starts chess)
+- **Three desktops in one:** choose in Settings > View how the system looks and works. **Windows style** (the default) has a taskbar, a start menu and desktop icons, **Ferrum** has the atom and a rail of glass, **Mac style** has a menu bar with working menus, a glass dock that grows under the mouse, widgets on the desktop and windows that pour into the dock. It switches at once, open windows stay open, and the choice is kept after a restart
+- **Smooth movement, up to 60 frames a second:** windows open, close, grow and shrink into their icons, panels and themes fade into each other, and only the pixels that changed are sent to the screen, all in software without a graphics card
 - **Compounds:** join elements with a plus and they open side by side: `te+no` is Terminal and Notes, `bk+mo` runs the Banker's algorithm next to the System Monitor
-- **A desktop of its own:** a tile grows into its window, windows carry a coloured tab instead of a full title bar, a slim rail on the left holds the open windows, status and time, and panels show the blurred background. IBM Plex type, a compositing window manager, windows that snap to half the screen, Alt+Tab, notifications and 19 apps
-- **Sixteen backgrounds:** eight photographs by NASA of iron-rich ground (dunes on Mars, the Sahara) and a sunrise from the space station, five drawn landscapes and three painted themes, with an optional slideshow
-- **Settings that stay:** background, accent colour, light mode, brightness, night light, sound, terminal, automatic lock, scheduler; all kept on the data disk
+- **A desktop of its own:** an electron grows into its window, two capsules of glass on the left hold the open windows, status and time, and panels show the blurred background. IBM Plex type, a compositing window manager, windows that snap to half the screen, Alt+Tab, notifications and 20 apps
+- **35 backgrounds:** Mars and the Sahara, nebulae and galaxies from Webb, Hubble and Spitzer, Saturn from Cassini, Earth's cities, seas and southern lights from orbit, an iceberg under the stars, and painted landscapes; optionally a new one every few minutes
+- **Settings that stay:** nine complete themes, background, accent colour, 12 or 24-hour clock, light mode, brightness, night light, sound, terminal, automatic lock, scheduler; all kept on the data disk
 - **A real terminal:** IBM Plex Mono, seven colour schemes, 2000 lines of scrollback, a line editor with live colouring, history suggestions and Tab completion
 - **Games:** one app with ten games: Ember Catch, Forge Breaker (brick-breaker with power-ups), Serpent, Comet Run (space shooter), Tic-tac-toe (easy or unbeatable), Memory Match, Ingot Merge (slide and join tiles), Sudoku, Deep Mine (find the safe cells) and Chess against the computer (full rules, three levels)
 - **Clock:** an analog clock with a month calendar, a stopwatch with laps and a timer that rings even when the app is closed
@@ -55,9 +58,13 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 
 ## Screenshots
 
+![Ferrum view](docs/screenshots/view-ferrum.png)
+
+**Ferrum view:** the desktop is an atom of iron, and the apps are its 26 electrons
+
 | ![Windows style](docs/screenshots/view-windows.png) | ![Mac style](docs/screenshots/view-mac.png) |
 |---|---|
-| **Windows style:** taskbar, start menu, desktop icons | **Mac style:** menu bar and dock |
+| **Windows style:** taskbar, start menu, desktop icons | **Mac style:** menu bar, widgets and dock |
 | ![Choosing a view](docs/screenshots/view-settings.png) | ![Mac style, all apps](docs/screenshots/view-mac-apps.png) |
 | **Settings > View:** pick one, it changes at once | **All apps** in Mac style |
 
@@ -65,7 +72,7 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 |---|---|
 | **Games**: ten games in one app | **Comet Run**, a space shooter |
 | ![Compound](docs/screenshots/compound.png) | ![Element details](docs/screenshots/details.png) |
-| **A compound:** `bk+mo` opens two side by side | **Pointing at a tile** tells what it does |
+| **A compound:** `bk+mo` opens two side by side | **Pointing at an electron:** the nucleus tells what it does |
 | ![Chess](docs/screenshots/chess.png) | ![Music](docs/screenshots/music.png) |
 | **Chess** against a computer with three levels | **Music** playing through the AC97 driver |
 | ![Chat](docs/screenshots/chat.png) | ![Light mode](docs/screenshots/light.png) |
@@ -75,9 +82,9 @@ a graphical desktop, a TCP/IP network stack, a web browser, a firewall and a bui
 | ![Weather](docs/screenshots/weather.png) | ![Clock](docs/screenshots/clock.png) |
 | **Weather** with a 7-day forecast | **Clock** with stopwatch and timer |
 | ![Browser](docs/screenshots/browser.png) | ![AI assistant](docs/screenshots/ai.png) |
-| **Ferrum Browser** showing a full web page | **Ferrum AI** explaining an OS topic |
-| ![Settings](docs/screenshots/settings.png) | ![Searching the table](docs/screenshots/start.png) |
-| **Settings** with sixteen backgrounds | **Searching the table:** `te` finds the Terminal |
+| **Ferrum Browser** with Google | **Ferrum AI** and Fero, its cartoon |
+| ![Settings](docs/screenshots/settings.png) | ![Searching the atom](docs/screenshots/start.png) |
+| **Settings** with 35 backgrounds and nine themes | **Searching the atom:** `te` finds the Terminal |
 | ![Security Center](docs/screenshots/security.png) | ![X-Ray mode](docs/screenshots/xray.png) |
 | **Security Center** with firewall and audit log | **X-Ray mode** showing kernel internals live |
 | ![Boot](docs/screenshots/boot.png) | ![Lock screen](docs/screenshots/lock.png) |
@@ -106,8 +113,9 @@ Press any key at the lock screen, and you're on the desktop. To change its style
 | `F2` | X-Ray mode |
 | `F3` | Ferrum Browser |
 | `F4` | Ferrum AI |
+| `F5` | Refresh the desktop (in the browser: load the page again) |
 | `F9` | Close the focused window |
-| `F10` | Home: the table of elements, the start menu or all apps |
+| `F10` | Home: the atom, the start menu or all apps |
 | `F11` | Maximise the focused window |
 | `F12` | Lock the screen |
 | `Ctrl+Alt+F` | Leave QEMU full screen |
@@ -200,9 +208,9 @@ Plain `http://` sites are fetched entirely by Ferrum's own stack. Most sites now
 TLS inside the kernel is out of scope, so `https://` requests go through one of two free helpers:
 
 1. **`gateway.ps1`** on the host (started by `Ferrum.bat`). It needs no install and no admin rights, and listens only on localhost.
-   If Microsoft Edge or Google Chrome is installed, it also renders whole pages in a headless browser (`gateway-browser.ps1`)
-   and sends Ferrum JPEG pictures of them, which the kernel decodes with `zune-jpeg`. Searches go to Wikipedia,
-   because the big search engines block automated browsers.
+   If Microsoft Edge or Google Chrome is installed, it also renders whole pages in a headless browser (`gateway-browser.cs`)
+   and sends Ferrum a JPEG picture whenever the page changes, which the kernel decodes with `zune-jpeg`. Clicks, keys and
+   scrolling go the other way on a connection of their own, so a slow page does not hold them up.
 2. **[FrogFind](http://frogfind.com)**, a public proxy for simple browsers, used when the gateway isn't running.
 
 ### Security
@@ -228,7 +236,8 @@ rule-based expert system inside the kernel answers:
 2. **Live diagnosis:** reads the scheduler, memory, firewall and IDS to answer "is my system slow?" or "am I secure?"
 3. **Knowledge base:** about 50 operating system, security and networking topics, ranked by keyword relevance
 4. **The web:** when it doesn't know something, it asks Wikipedia's free summary API
-5. **Calculator:** `what is 2^10 + (3*7)`
+5. **The desktop:** opens apps, switches view, light mode and clock, changes the background. The online model may ask for the same with a last line such as `DO: open paint`; the kernel accepts only a short list of harmless actions
+6. **Calculator:** `what is 2^10 + (3*7)`
 
 ### OS algorithms
 
@@ -292,10 +301,14 @@ kernel/user/       assembly sources of primes.elf, fib.elf, whereami.elf (build.
   ac97.rs          AC97 sound card driver, synthesizer and music player
   usb.rs           UHCI USB host controller, hubs, HID keyboard, mouse and tablet
   httpd.rs         web server on port 80
+  webview.rs       full web pages: live pictures from the gateway, input back to it
+  apps_ai.rs       the Ferrum AI chat; mascot.rs draws Fero
+  apps_camera.rs   Camera
+  desktop/         the three views, lock screen, widgets, animations
   apps_chat.rs     Chat app (room kept by gateway.ps1)
   image.rs         BMP and JPEG pictures, screenshots
   ui.rs            themes, wallpapers, icons, drawing helpers
-  elements.rs      the periodic table: what every element is and does
+  elements.rs      the elements: every app, game and experiment
   term.rs          the terminal: scrollback, colour schemes, drawing
   prefs.rs         settings kept on the data disk
 kernel/art/        icon atlas and wallpapers (see LICENSE-icons.txt)
@@ -306,7 +319,7 @@ src/main.rs        host-side launcher (builds images, starts QEMU)
 build.rs           creates the BIOS and UEFI disk images
 vendor/bootloader  bootloader 0.11, patched to build on low-memory machines and to boot in Full HD
 gateway.ps1        HTTPS helper for the browser
-gateway-browser.ps1  full-page renderer (headless Edge/Chrome) used by the gateway
+gateway-browser.*    full-page renderer (headless Edge/Chrome) used by the gateway: .cs does the work, .ps1 starts it
 Ferrum.bat         Windows launcher
 ```
 
@@ -317,7 +330,7 @@ Ferrum.bat         Windows launcher
 - User programs are small static ELF files; there is no dynamic linking or C library yet
 - No TLS inside the kernel; HTTPS goes through the gateway helper or a proxy
 - Full pages need the gateway and Edge or Chrome on the host; Ferrum's own engine shows text, links and structure only
-- Search uses Wikipedia, since Google and DuckDuckGo block automated browsers
+- Searches go to Google; when Google asks for a "not a robot" check, the browser uses Bing for the next half hour. Pages have no sound
 
 ## Roadmap
 
@@ -333,7 +346,7 @@ Ferrum.bat         Windows launcher
 - [noto-sans-mono-bitmap](https://crates.io/crates/noto-sans-mono-bitmap) for the terminal font
 - [fontdue](https://github.com/mooman219/fontdue) and [IBM Plex Sans](https://github.com/IBM/plex) (SIL Open Font License) for UI text
 - [zune-jpeg](https://github.com/etemesi254/zune-image) to decode the wallpapers
-- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) and [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT) for the symbols and pictures
+- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) and [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT) for the icons
 - Photographs: NASA, NASA/JPL-Caltech/University of Arizona (public domain); image numbers in kernel/art/LICENSE-icons.txt
 - [IBM Plex](https://github.com/IBM/plex) Sans and Mono (SIL Open Font License)
 - [Open-Meteo](https://open-meteo.com/) for weather data
