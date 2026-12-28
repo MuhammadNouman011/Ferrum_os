@@ -47,8 +47,11 @@ tasklist /fi "imagename eq qemu-system-x86_64.exe" 2>nul | find /i "qemu-system"
     set "EXTRA=-snapshot"
     set "NAME=Ferrum OS 2"
 )
-REM HTTPS helper for Ferrum Browser (runs minimised, exits when closed)
-start "Ferrum HTTPS gateway" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "%~dp0gateway.ps1"
+REM a helper left over from an earlier Ferrum may be an older version: start a fresh one
+if not defined EXTRA taskkill /fi "WINDOWTITLE eq Ferrum HTTPS gateway*" /f >nul 2>&1
+REM HTTPS helper for Ferrum Browser (runs minimised, exits when closed); it starts at
+REM a lower priority so that it does not slow down the boot screen
+start "Ferrum HTTPS gateway" /min /belownormal powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "%~dp0gateway.ps1"
 
 set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on,show-menubar=off -full-screen"
 if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
@@ -56,15 +59,19 @@ if /i "%~1"=="window" set "DISPLAY_OPTS=-display gtk,zoom-to-fit=on"
 rem the data disk keeps your files between boots (created once, 16 MB)
 set "DATA=%IMAGES%\ferrum-data.img"
 if not exist "%DATA%" powershell -NoProfile -Command "$f=[IO.File]::Create($env:DATA); $f.SetLength(16MB); $f.Close()"
-set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -name "%NAME%" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:%WEBPORT%-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 -usb -device usb-kbd -device usb-tablet %EXTRA% %DISPLAY_OPTS%"
+set "COMMON=-accel whpx -accel tcg -m 512M -rtc base=localtime -serial stdio -name "%NAME%" -nic user,model=rtl8139,hostfwd=tcp:127.0.0.1:%WEBPORT%-:80 -drive "format=raw,if=ide,index=1,file=%DATA%" -audiodev dsound,id=snd0 -device AC97,audiodev=snd0 -machine pcspk-audiodev=snd0 -global rtl8139.romfile= -usb -device usb-kbd -device usb-tablet %EXTRA% %DISPLAY_OPTS%"
+
+REM the boot disk is a virtio disk in a thread of its own: an IDE disk has to wait for
+REM the window at every sector and takes many seconds to load the kernel
+set "BOOT=-object iothread,id=io0 -device virtio-blk-pci,drive=boot,iothread=io0,bootindex=0 -drive "if=none,id=boot,format=raw"
 
 echo ==^> Booting Ferrum OS...
 if /i "%~1"=="uefi" (
     "%QEMU%" %COMMON% ^
       -drive "if=pflash,format=raw,readonly=on,file=C:\Program Files\qemu\share\edk2-x86_64-code.fd" ^
-      -drive "format=raw,file=%IMAGES%\ferrum-uefi.img"
+      %BOOT%,file=%IMAGES%\ferrum-uefi.img"
 ) else (
-    "%QEMU%" %COMMON% -drive "format=raw,file=%IMAGES%\ferrum-bios.img"
+    "%QEMU%" %COMMON% %BOOT%,file=%IMAGES%\ferrum-bios.img"
 )
 
 REM stop the gateway when the last Ferrum shuts down

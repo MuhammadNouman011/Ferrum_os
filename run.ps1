@@ -25,13 +25,13 @@ $images = Join-Path $proj "target\images"
 # the data disk keeps your files between boots (created once, 16 MB)
 $data = Join-Path $images "ferrum-data.img"
 if (-not (Test-Path $data)) { $f = [IO.File]::Create($data); $f.SetLength(16MB); $f.Close() }
-$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-rtc", "base=localtime", "-nic", "user,model=rtl8139,hostfwd=tcp:127.0.0.1:8080-:80", "-serial", "stdio", "-name", "Ferrum OS", "-drive", "format=raw,if=ide,index=1,file=$data", "-audiodev", "dsound,id=snd0", "-device", "AC97,audiodev=snd0", "-machine", "pcspk-audiodev=snd0", "-usb", "-device", "usb-kbd", "-device", "usb-tablet")
+$qemuArgs = @("-accel", "whpx", "-accel", "tcg", "-m", "512M", "-rtc", "base=localtime", "-nic", "user,model=rtl8139,hostfwd=tcp:127.0.0.1:8080-:80", "-serial", "stdio", "-name", "Ferrum OS", "-drive", "format=raw,if=ide,index=1,file=$data", "-audiodev", "dsound,id=snd0", "-device", "AC97,audiodev=snd0", "-machine", "pcspk-audiodev=snd0", "-global", "rtl8139.romfile=", "-usb", "-device", "usb-kbd", "-device", "usb-tablet")
 if ($Uefi) {
     $code = Join-Path $qemuDir "share\edk2-x86_64-code.fd"
     $qemuArgs += @("-drive", "if=pflash,format=raw,readonly=on,file=$code")
-    $qemuArgs += @("-drive", "format=raw,file=$(Join-Path $images 'ferrum-uefi.img')")
+    $qemuArgs += @("-object", "iothread,id=io0", "-device", "virtio-blk-pci,drive=boot,iothread=io0,bootindex=0", "-drive", "if=none,id=boot,format=raw,file=$(Join-Path $images 'ferrum-uefi.img')")
 } else {
-    $qemuArgs += @("-drive", "format=raw,file=$(Join-Path $images 'ferrum-bios.img')")
+    $qemuArgs += @("-object", "iothread,id=io0", "-device", "virtio-blk-pci,drive=boot,iothread=io0,bootindex=0", "-drive", "if=none,id=boot,format=raw,file=$(Join-Path $images 'ferrum-bios.img')")
 }
 
 # the HTTPS gateway lets Ferrum Browser open https sites and Ferrum AI reach the online model
