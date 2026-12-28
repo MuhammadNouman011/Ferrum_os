@@ -32,6 +32,8 @@ impl Write for Writer {
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 pub fn panic(info: &core::panic::PanicInfo) -> ! {
+    // back to text mode, the splash screen may be on
+    unsafe { asm!("int 0x10", inout("ax") 3u16 => _) };
     let _ = write!(Writer, "\nPANIC: ");
     if let Some(location) = info.location() {
         let _ = writeln!(Writer, "{location} ");

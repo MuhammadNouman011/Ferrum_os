@@ -9,7 +9,7 @@ use crate::{
 };
 use bootloader_x86_64_bios_common::{BiosFramebufferInfo, BiosInfo, Region, hlt};
 use byteorder::{ByteOrder, LittleEndian};
-use core::{fmt::Write as _, slice};
+use core::slice;
 use disk::AlignedArrayBuffer;
 use mbr_nostd::{PartitionTableEntry, PartitionType};
 
@@ -19,6 +19,7 @@ mod fat;
 mod memory_map;
 mod protected_mode;
 mod screen;
+mod splash;
 mod vesa;
 
 /// We use this partition type to store the second bootloader stage;
@@ -44,8 +45,6 @@ pub extern "C" fn _start(disk_number: u16, partition_table_start: *const u8) -> 
 fn start(disk_number: u16, partition_table_start: *const u8) -> ! {
     // Enter unreal mode before doing anything else.
     enter_unreal_mode();
-
-    screen::Writer.write_str(" -> SECOND STAGE\n").unwrap();
 
     // parse partition table
     let partitions = {
@@ -91,30 +90,40 @@ fn start(disk_number: u16, partition_table_start: *const u8) -> ! {
     #[allow(static_mut_refs)]
     let disk_buffer = unsafe { &mut DISK_BUFFER };
 
+    // Ferrum: Full HD (falls back to the largest smaller mode if 1080p is missing).
+    // Set before anything is loaded, so that no BIOS text stays on the screen.
+    let max_width = 1920;
+    let max_height = 1080;
+    let vesa_mode = vesa::VesaInfo::query(disk_buffer)
+        .unwrap()
+        .get_best_mode(max_width, max_height)
+        .unwrap()
+        .expect("no suitable VESA mode found");
+    vesa_mode.enable().unwrap();
+    let mut splash = splash::Splash::new(&vesa_mode);
+
     let stage_3_len = load_file("boot-stage-3", STAGE_3_DST, &mut fs, &mut disk, disk_buffer);
-    writeln!(screen::Writer, "stage 3 loaded at {STAGE_3_DST:#p}").unwrap();
     let stage_4_dst = {
         let stage_3_end = STAGE_3_DST.wrapping_add(usize::try_from(stage_3_len).unwrap());
         assert!(STAGE_4_DST > stage_3_end);
         STAGE_4_DST
     };
     let stage_4_len = load_file("boot-stage-4", stage_4_dst, &mut fs, &mut disk, disk_buffer);
-    writeln!(screen::Writer, "stage 4 loaded at {stage_4_dst:#p}").unwrap();
-
-    writeln!(screen::Writer, "loading kernel...").unwrap();
-    let kernel_len = load_file("kernel-x86_64", KERNEL_DST, &mut fs, &mut disk, disk_buffer);
-    writeln!(screen::Writer, "kernel loaded at {KERNEL_DST:#p}").unwrap();
+    let kernel_len = try_load_file(
+        "kernel-x86_64",
+        KERNEL_DST,
+        &mut fs,
+        &mut disk,
+        disk_buffer,
+        &mut |done, all| splash.loaded(done, all),
+    )
+    .expect("file not found");
     let kernel_page_size = (((kernel_len - 1) / 4096) + 1) as usize;
     let ramdisk_start = KERNEL_DST.wrapping_add(kernel_page_size * 4096);
-    writeln!(screen::Writer, "Loading ramdisk...").unwrap();
     let ramdisk_len =
-        try_load_file("ramdisk", ramdisk_start, &mut fs, &mut disk, disk_buffer).unwrap_or(0u64);
+        try_load_file("ramdisk", ramdisk_start, &mut fs, &mut disk, disk_buffer, &mut |_, _| ())
+            .unwrap_or(0u64);
 
-    if ramdisk_len == 0 {
-        writeln!(screen::Writer, "No ramdisk found, skipping.").unwrap();
-    } else {
-        writeln!(screen::Writer, "Loaded ramdisk at {ramdisk_start:#p}").unwrap();
-    }
     let config_file_start = ramdisk_start.wrapping_add(ramdisk_len.try_into().unwrap());
     let config_file_len = try_load_file(
         "boot.json",
@@ -122,29 +131,12 @@ fn start(disk_number: u16, partition_table_start: *const u8) -> ! {
         &mut fs,
         &mut disk,
         disk_buffer,
+        &mut |_, _| (),
     )
     .unwrap_or(0);
 
     let memory_map = unsafe { memory_map::query_memory_map() }.unwrap();
-    writeln!(screen::Writer, "{memory_map:x?}").unwrap();
-
-    // Ferrum: Full HD (falls back to the largest smaller mode if 1080p is missing)
-    let max_width = 1920;
-    let max_height = 1080;
-
-    let mut vesa_info = vesa::VesaInfo::query(disk_buffer).unwrap();
-    let vesa_mode = vesa_info
-        .get_best_mode(max_width, max_height)
-        .unwrap()
-        .expect("no suitable VESA mode found");
-    writeln!(
-        screen::Writer,
-        "VESA MODE: {}x{}",
-        vesa_mode.width,
-        vesa_mode.height
-    )
-    .unwrap();
-    vesa_mode.enable().unwrap();
+    splash.done();
 
     let mut info = BiosInfo {
         stage_4: Region {
@@ -192,6 +184,7 @@ fn try_load_file(
     fs: &mut fat::FileSystem<disk::DiskAccess>,
     disk: &mut disk::DiskAccess,
     disk_buffer: &mut AlignedArrayBuffer<16384>,
+    progress: &mut dyn FnMut(u32, u32),
 ) -> Option<u64> {
     let disk_buffer_size = disk_buffer.buffer.len();
     let file = fs.find_file_in_root_dir(file_name, disk_buffer)?;
@@ -234,6 +227,7 @@ fn try_load_file(
 
             offset += len;
             total_offset += usize::try_from(len).unwrap();
+            progress(total_offset as u32, file.file_size());
         }
     }
     Some(file_size)
@@ -246,7 +240,7 @@ fn load_file(
     disk: &mut disk::DiskAccess,
     disk_buffer: &mut AlignedArrayBuffer<16384>,
 ) -> u64 {
-    try_load_file(file_name, dst, fs, disk, disk_buffer).expect("file not found")
+    try_load_file(file_name, dst, fs, disk, disk_buffer, &mut |_, _| ()).expect("file not found")
 }
 
 /// Taken from https://github.com/rust-lang/rust/blob/e100ec5bc7cd768ec17d75448b29c9ab4a39272b/library/core/src/slice/mod.rs#L1673-L1677

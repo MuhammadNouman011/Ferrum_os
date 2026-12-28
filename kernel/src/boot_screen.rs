@@ -1,23 +1,33 @@
 //! The screens at start-up and shutdown: an atom of iron, element 26.
 //!
-//! While the kernel starts, its 26 electrons leave the hot core one after the other
-//! and fill the shells (2, 8, 14, 2); the last one arrives when everything is ready.
-//! On shutdown they fall back, outer shell first, and the iron cools down.
+//! On a BIOS computer the second boot stage (vendor/bootloader/bios/stage-2/src/
+//! splash.rs) already shows the tile of iron, cold at first; it heats up while the
+//! kernel is read from the disk, and the kernel's own steps heat it to the end.
+//! Then 26 electrons leave the core and fill the shells (2, 8, 14, 2), drawn in
+//! perspective, sparks fly, and the view moves through the atom to the desktop.
+//! On shutdown the electrons fall back, outer shell first, and the iron cools down.
 //! (The detailed boot log goes to the serial port.)
 //!
+//! The atom only starts to move when all the work is done. In a virtual machine every
+//! access to a device waits for the window to be repainted, so devices and moving
+//! pictures at the same time made both of them stutter.
+//!
 //! Until the heap exists nothing can be drawn with the TrueType font, so the first
-//! steps only clear the screen; the atom appears as soon as the heap is up.
+//! steps leave the screen as it is.
 
 use crate::canvas::{self, Canvas};
 use crate::elements::{self, TABLE};
 use crate::font::{self, Weight};
 use crate::gfx::{self, Color};
 use crate::time;
+use alloc::vec::Vec;
 use spin::Mutex;
 
 pub struct Layout {
     w: usize,
     h: usize,
+    /// the boot loader has left the glowing tile on the screen
+    lit: bool,
 }
 
 const BLACK: Color = Color::rgb(0, 0, 0);
@@ -26,12 +36,37 @@ const QUIET: Color = Color::hex(0x9a938c);
 /// iron that has gone cold
 const COLD: Color = Color::hex(0x2e3136);
 
-/// Electrons on each shell of iron, the size of the shell in percent of the largest
-/// one, and how fast its electrons go round (radians per second).
-const SHELLS: [(usize, isize, f32); 4] = [(2, 41, 1.7), (8, 60, 1.05), (14, 81, 0.7), (2, 100, 0.5)];
+/// One shell: its electrons, its size in percent of the largest one, how fast they
+/// go round (radians per second), and how its plane lies: turned by `turn` on the
+/// screen and tipped back by `tip` (radians).
+struct Shell {
+    count: usize,
+    pct: isize,
+    speed: f32,
+    turn: f32,
+    tip: f32,
+}
+
+const fn shell(count: usize, pct: isize, speed: f32, turn: f32, tip: f32) -> Shell {
+    Shell { count, pct, speed, turn, tip }
+}
+
+const SHELLS: [Shell; 4] =
+    [shell(2, 46, 2.6, 0.5, 1.12), shell(8, 65, 1.5, 2.2, 1.16), shell(14, 84, 1.0, -0.25, 1.2), shell(2, 100, 0.8, 1.15, 1.08)];
 const ELECTRONS: usize = 26;
 /// how long an electron needs from the core to its shell
 const FLIGHT: u64 = 460;
+
+/// How much of the atom is there: everything in 0..=255, except `zoom` (1 = normal).
+#[derive(Clone, Copy)]
+struct Look {
+    glow: u32,
+    shells: u32,
+    electrons: u32,
+    core: u32,
+    heat: u8,
+    zoom: f32,
+}
 
 /// The atom's place on the screen and the parts of it that do not move.
 struct Atom {
@@ -41,28 +76,47 @@ struct Atom {
     r: isize,
     /// half the width of the square that is redrawn for every frame
     half: isize,
-    /// that square with the glow and the shells
+    /// that square with only the glow of the core
     still: Canvas,
+    /// the light around an electron, BLOOM * 2 pixels wide and high
+    bloom: Vec<u8>,
 }
 
 struct Boot {
     c: Canvas,
     atom: Atom,
-    /// when each electron left the core
-    born: [u64; ELECTRONS],
-    n: usize,
-    start: u64,
+    /// how hot the iron is (0..=256)
+    heat: u32,
 }
 
 /// The boot screen (created once the heap is ready).
 static BOOT: Mutex<Option<Boot>> = Mutex::new(None);
 
-/// Clears the screen to black.
+/// How hot (0..=256) the boot loader leaves the tile, as in its splash.rs.
+const HANDOVER: u32 = 154;
+
+/// The colour of iron at `heat` (0..=256), mixed exactly as the boot loader does it.
+fn warm(heat: u32) -> Color {
+    let m = |a: u8, b: u8| ((a as u32 * (256 - heat) + b as u32 * heat) >> 8) as u8;
+    let (a, b) = (COLD, elements::HOT);
+    Color::rgb(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
+}
+
+/// How far down the middle of the atom is.
+fn middle(h: usize) -> isize {
+    h as isize * 43 / 100
+}
+
+/// Clears the screen, unless the boot loader's tile of iron is on it.
 pub fn draw_intro() -> Option<Layout> {
     gfx::with_display(|d| {
         let (w, h) = (d.width(), d.height());
-        d.fill_rect(0, 0, w, h, BLACK);
-        Layout { w, h }
+        // a spot of the tile without any letter on it
+        let lit = h == 1080 && d.pixel(w / 2 + 40, middle(h) as usize - 40) == warm(HANDOVER);
+        if !lit {
+            d.fill_rect(0, 0, w, h, BLACK);
+        }
+        Layout { w, h, lit }
     })
 }
 
@@ -93,45 +147,68 @@ fn dot(c: &mut Canvas, x16: isize, y16: isize, r16: isize, col: Color, a: u32) {
     }
 }
 
+/// A point of light between pixels: shared out over the four around it.
+fn speck(c: &mut Canvas, x: f32, y: f32, col: Color, a: u32) {
+    let (x16, y16) = ((x * 16.0) as isize, (y * 16.0) as isize);
+    let (px, py) = (x16 >> 4, y16 >> 4);
+    let (fx, fy) = ((x16 & 15) as u32, (y16 & 15) as u32);
+    for (dx, dy, part) in [(0, 0, (16 - fx) * (16 - fy)), (1, 0, fx * (16 - fy)), (0, 1, (16 - fx) * fy), (1, 1, fx * fy)] {
+        c.blend(px + dx, py + dy, col, (part * a.min(255) / 256) as u8);
+    }
+}
+
+const BLOOM: isize = 26;
+
 impl Atom {
     fn new(w: usize, h: usize) -> Self {
-        let r = h as isize / 4;
+        // the glow must be the one the boot loader draws, or it would jump
+        let r = h as isize * 29 / 100;
         let half = r + r / 6;
         let size = (half * 2) as usize;
         let mut still = Canvas::new(size, size, BLACK);
-        // a warm glow around the core that ends before the edge of the square; a
-        // little noise hides the steps between the few dark shades there are
-        let mut noise = 0x2545_f491u32;
+        // a little noise hides the steps between the few dark shades there are
+        let edge = (half * half) as u32;
         for y in 0..size as isize {
+            let mut noise = (y as u32 + 1).wrapping_mul(0x9e37_79b1) | 1;
             for x in 0..size as isize {
-                let (dx, dy) = (x - half, y - half);
-                let d = canvas::isqrt((dx * dx + dy * dy) as u64) as isize;
-                let left = (half - d).max(0) as u32 * 256 / half as u32;
                 noise ^= noise << 13;
                 noise ^= noise >> 17;
                 noise ^= noise << 5;
-                let g = left * left / 256;
-                let shade = |full: u32| (g * full + (noise >> 24)) >> 8;
-                if left > 0 {
-                    still.put(x, y, Color::rgb(shade(66) as u8, shade(25) as u8, shade(9) as u8));
-                }
-                for (_, pct, _) in SHELLS {
-                    let off = (canvas::dist16_half(4 * (dx * dx + dy * dy)) - r * pct / 100 * 16).abs();
-                    if off < 16 {
-                        still.blend(x, y, Color::hex(0xffc9a0), ((16 - off) * 4) as u8);
-                    }
+                let far = ((x - half) * (x - half) + (y - half) * (y - half)) as u32;
+                if far < edge {
+                    let q = (edge - far) * 256 / edge;
+                    let g = q * q / 256;
+                    let g = g * g / 256;
+                    let shade = |full: u32| ((g * full + (noise >> 24)) >> 8) as u8;
+                    still.put(x, y, Color::rgb(shade(96), shade(36), shade(12)));
                 }
             }
         }
-        Atom { cx: w as isize / 2, cy: h as isize * 43 / 100, r, half, still }
+        let mut bloom = Vec::with_capacity((BLOOM * BLOOM * 4) as usize);
+        for y in -BLOOM..BLOOM {
+            for x in -BLOOM..BLOOM {
+                let q = (BLOOM * BLOOM - x * x - y * y).max(0) * 256 / (BLOOM * BLOOM);
+                bloom.push((q * q / 256 * q / 256 * 100 / 256) as u8);
+            }
+        }
+        Atom { cx: w as isize / 2, cy: middle(h), r, half, still, bloom }
+    }
+
+    /// Where a point of a shell is: across, down (pixels from the core) and how near
+    /// (-1 = far behind the core, 1 = close to the viewer). `cs` is the cosine and
+    /// sine of its angle on the shell, `plane` those of the shell's turn and tip.
+    fn project(far: f32, cs: (f32, f32), plane: (f32, f32, f32, f32), size: f32) -> (f32, f32, f32) {
+        let (ct, st, ci, si) = plane;
+        let (x, y, z) = (ct * cs.0 - st * ci * cs.1, st * cs.0 + ct * ci * cs.1, si * cs.1);
+        let near = far / (1.0 - z * size * 0.3).max(0.2);
+        (x * near, y * near, z * size)
     }
 
     /// Draws the atom at time `t` (ms). `place` tells how far each electron is from
-    /// the core: 0 = inside it, 1 = on its shell. `light` is the strength of the glow
-    /// and the shells, `heat` that of the core, `show` that of everything (0..=255).
-    fn draw(&self, c: &mut Canvas, t: u64, place: impl Fn(usize) -> f32, light: u32, heat: u8, show: u32) {
+    /// the core: 0 = inside it, 1 = on its shell.
+    fn draw(&self, c: &mut Canvas, t: u64, place: impl Fn(usize) -> f32, look: Look) {
         let (left, top) = (self.cx - self.half, self.cy - self.half);
-        let dim = 255 - light * show / 255;
+        let dim = 255 - look.glow;
         for y in 0..self.still.h {
             let to = (top as usize + y) * c.w + left as usize;
             let from = &self.still.px[y * self.still.w..(y + 1) * self.still.w];
@@ -139,34 +216,141 @@ impl Atom {
                 *d = if dim == 0 { *s } else { canvas::darken(*s, dim) };
             }
         }
-        let size = self.r * 16 / 62;
         let secs = t as f32 / 1000.0;
-        let mut i = 0;
-        for (count, pct, speed) in SHELLS {
-            for k in 0..count {
-                let p = place(i);
-                i += 1;
+        // what is behind the core, the core, what is in front of it
+        self.shells(c, secs, &place, look, false);
+        let s = ((self.r * 10 + 28) / 29) as usize;
+        let (x, y) = (self.cx - s as isize / 2, self.cy - s as isize / 2);
+        let fill = warm(look.heat as u32 * 256 / 255);
+        if look.core == 255 {
+            elements::tile(c, x, y, s, &TABLE[0], fill, 255);
+        } else if look.core > 0 {
+            // see-through: mixed with what is behind it
+            let row = |r: usize| (y as usize + r) * c.w + x as usize;
+            let behind: Vec<u32> = (0..s).flat_map(|r| c.px[row(r)..row(r) + s].iter().copied()).collect();
+            elements::tile(c, x, y, s, &TABLE[0], fill, 255);
+            for (i, old) in behind.iter().enumerate() {
+                let at = (y as usize + i / s) * c.w + x as usize + i % s;
+                c.px[at] = canvas::blend_px(*old, c.px[at], look.core);
+            }
+        }
+        self.shells(c, secs, &place, look, true);
+    }
+
+    fn shells(&self, c: &mut Canvas, secs: f32, place: &impl Fn(usize) -> f32, look: Look, front: bool) {
+        if look.shells + look.electrons == 0 {
+            return;
+        }
+        const TURN: f32 = 2.0 * core::f32::consts::PI;
+        let (sin, cos) = (crate::ui::sin, crate::ui::cos);
+        let (cx, cy) = (self.cx as f32, self.cy as f32);
+        let mut first = 0;
+        for (j, sh) in SHELLS.iter().enumerate() {
+            let size = sh.pct as f32 / 100.0;
+            let far = self.r as f32 * size * look.zoom;
+            // the planes sway slowly, which shows that the atom is not flat
+            let turn = sh.turn + secs * if j % 2 == 0 { 0.13 } else { -0.1 };
+            let tip = sh.tip + 0.1 * sin(secs * 0.8 + j as f32 * 1.7);
+            let plane = (cos(turn), sin(turn), cos(tip), sin(tip));
+            // a shell is faint until its electrons are there
+            let filled: f32 = (first..first + sh.count).map(|i| place(i).clamp(0.0, 1.0)).sum::<f32>() / sh.count as f32;
+            let light = (18.0 + 82.0 * filled) * look.shells as f32 / 255.0;
+            let points = (far * TURN) as usize;
+            // a point goes round by repeated turning: no sine for each of them
+            let (dc, ds) = (cos(TURN / points as f32), sin(TURN / points as f32));
+            let mut cs = (1.0f32, 0.0f32);
+            for n in 0..points {
+                if n % 256 == 0 {
+                    let a = n as f32 * TURN / points as f32;
+                    cs = (cos(a), sin(a));
+                }
+                let (x, y, z) = Self::project(far, cs, plane, size);
+                if (z > 0.0) == front {
+                    speck(c, cx + x, cy + y, Color::hex(0xffb488), (light * (0.62 + 0.55 * z)) as u32);
+                }
+                cs = (cs.0 * dc - cs.1 * ds, cs.1 * dc + cs.0 * ds);
+            }
+            for k in 0..sh.count {
+                let p = place(first + k);
                 if p <= 0.0 {
                     continue;
                 }
-                let far = (self.r * pct / 100) as f32 * p * 16.0;
-                let turn = k as f32 / count as f32 * 2.0 * core::f32::consts::PI + secs * speed - pct as f32 / 20.0;
+                let angle = k as f32 / sh.count as f32 * TURN + secs * sh.speed;
+                let at = |back: f32| {
+                    let a = angle - back;
+                    Self::project(far * p, (cos(a), sin(a)), plane, size)
+                };
+                let (x, y, z) = at(0.0);
+                if (z > 0.0) != front {
+                    continue;
+                }
+                // near ones are bigger and brighter
+                let near = 0.8 + 0.42 * z;
+                let show = look.electrons as f32 / 255.0 * (p * 3.0).min(1.0) * (0.75 + 0.25 * z);
+                let (ex, ey) = (cx + x, cy + y);
+                for by in 0..BLOOM * 2 {
+                    for bx in 0..BLOOM * 2 {
+                        let a = self.bloom[(by * BLOOM * 2 + bx) as usize];
+                        if a > 0 {
+                            c.blend(ex as isize + bx - BLOOM, ey as isize + by - BLOOM, elements::HOT, (a as f32 * show) as u8);
+                        }
+                    }
+                }
+                let r16 = self.r as f32 / 62.0 * 16.0 * near;
                 // the electron last, on top of its fading tail
-                for tail in (0..22u32).rev() {
-                    let a = turn - tail as f32 * 0.8 / pct as f32;
-                    let x = self.cx * 16 + (crate::ui::cos(a) * far) as isize;
-                    let y = self.cy * 16 + (crate::ui::sin(a) * far) as isize;
-                    let (col, a, r) = if tail == 0 { (Color::hex(0xffeedd), 255, size) } else { (elements::HOT, 66 - tail * 3, size * (28 - tail as isize) / 30) };
-                    dot(c, x, y, r, col, a * show / 255);
+                for tail in (0..26u32).rev() {
+                    let (x, y, _) = at(tail as f32 * 0.0115 / size);
+                    let (col, a, r) = if tail == 0 { (Color::hex(0xfff1e4), 255, r16) } else { (Color::hex(0xff8a3c), 66 - tail * 5 / 2, r16 * (30 - tail) as f32 / 32.0) };
+                    dot(c, ((cx + x) * 16.0) as isize, ((cy + y) * 16.0) as isize, r as isize, col, (a as f32 * show) as u32);
                 }
             }
+            first += sh.count;
         }
-        // the core covers what is still inside it
-        let s = (self.r * 2 / 5) as usize;
-        let fill = COLD.mix(elements::HOT, heat);
-        elements::tile(c, self.cx - s as isize / 2, self.cy - s as isize / 2, s, &TABLE[0], fill, 255);
-        if show < 255 {
-            c.blend_rect(self.cx - s as isize / 2, self.cy - s as isize / 2, s, s, BLACK, (255 - show) as u8);
+    }
+
+    /// `t` ms after a hammer has struck the iron: a ring of light and flying sparks.
+    fn strike(&self, c: &mut Canvas, t: u64) {
+        const RING: u64 = 900;
+        let (cx, cy) = (self.cx as f32, self.cy as f32);
+        if t < RING {
+            let p = t as f32 / RING as f32;
+            let r = self.r as f32 * (0.2 + 3.2 * ease_out(p));
+            let points = (r * 6.283) as usize;
+            let (dc, ds) = (crate::ui::cos(6.283185 / points as f32), crate::ui::sin(6.283185 / points as f32));
+            let mut cs = (1.0f32, 0.0f32);
+            for _ in 0..points {
+                for (inside, a) in [(0.0, 120.0), (1.5, 80.0), (4.0, 45.0), (8.0, 25.0), (13.0, 14.0)] {
+                    speck(c, cx + cs.0 * (r - inside), cy + cs.1 * (r - inside), Color::hex(0xff9a55), (a * (1.0 - p)) as u32);
+                }
+                cs = (cs.0 * dc - cs.1 * ds, cs.1 * dc + cs.0 * ds);
+            }
+        }
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 16) as f32 / 65536.0
+        };
+        for _ in 0..110 {
+            let (angle, speed, life) = (rnd() * 6.283, 0.35 + rnd() * rnd() * 2.1, 450.0 + rnd() * 850.0);
+            let (vx, vy) = (crate::ui::cos(angle) * speed, crate::ui::sin(angle) * speed);
+            let left = 1.0 - t as f32 / life;
+            if left <= 0.0 {
+                continue;
+            }
+            // white-hot at first, then orange; each leaves a short streak
+            let col = elements::HOT.mix(Color::hex(0xfff1d0), (left * 255.0) as u8);
+            for back in 0..14 {
+                let s = (t as f32 - back as f32 * 2.5).max(0.0) / 1000.0;
+                let go = self.r as f32 * 1.9 * s / (1.0 + 0.9 * s);
+                let fall = self.r as f32 * 1.1 * s * s;
+                let a = (255.0 * left * (1.0 - back as f32 / 14.0)) as u32;
+                let (x, y) = (cx + vx * (go + 40.0), cy + vy * (go + 40.0) + fall);
+                speck(c, x, y, col, a);
+                speck(c, x + 0.9, y, col, a);
+                speck(c, x, y + 0.9, col, a);
+            }
         }
     }
 
@@ -191,81 +375,93 @@ fn blit(l: &Layout, c: &Canvas, x: isize, y: isize, w: usize, h: usize) {
     gfx::with_display(|d| d.blit(c, x0, y0, w.min(l.w - x0), h.min(l.h - y0)));
 }
 
-impl Boot {
-    fn frame(&mut self, l: &Layout) {
-        let now = now_ms();
-        let born = &self.born[..self.n];
-        let place = |i: usize| born.get(i).map_or(0.0, |b| ease_out(now.saturating_sub(*b) as f32 / FLIGHT as f32));
-        let show = ((now - self.start) * 255 / 350).min(255) as u32;
-        self.atom.draw(&mut self.c, now - self.start, place, 255, 255, show);
-        self.atom.show(l, &self.c);
-    }
-}
-
-/// Boot progress went from `from_percent` to `percent`: electrons leave the core
-/// until that part of the 26 is out.
-pub fn progress(l: &Layout, from_percent: usize, percent: usize) {
+/// The start-up is `percent` done: the iron gets that much hotter.
+pub fn progress(l: &Layout, percent: usize) {
     if crate::allocator::heap_size() == 0 {
         return;
     }
     let mut g = BOOT.lock();
-    let b = g.get_or_insert_with(|| Boot {
-        c: Canvas::new(l.w, l.h, BLACK),
-        atom: Atom::new(l.w, l.h),
-        born: [0; ELECTRONS],
-        n: 0,
-        start: now_ms(),
+    let b = g.get_or_insert_with(|| {
+        let heat = if l.lit { HANDOVER } else { 0 };
+        Boot { c: Canvas::new(l.w, l.h, BLACK), atom: Atom::new(l.w, l.h), heat }
     });
-    let line = match percent {
-        0..=45 => "Preparing memory",
-        46..=55 => "Preparing the screen",
-        56..=75 => "Reading your files",
-        _ => "Starting devices and the network",
-    };
-    b.atom.words(l, &mut b.c, "Ferrum", line);
-    let frames = (percent.saturating_sub(from_percent) * 2).max(4);
-    let (before, goal) = (b.n, percent * ELECTRONS / 100);
-    for f in 1..=frames {
-        let n = before + goal.saturating_sub(before) * f / frames;
-        while b.n < n {
-            b.born[b.n] = now_ms();
-            b.n += 1;
-        }
-        b.frame(l);
-        time::sleep_ms(12);
+    let goal = HANDOVER + (256 - HANDOVER) * percent as u32 / 100;
+    let from = b.heat;
+    // a few pictures only: the devices are waiting
+    for i in 1..=4 {
+        b.heat = from + goal.saturating_sub(from) * i / 4;
+        let glow = b.heat * 255 / 256;
+        let look = Look { glow, shells: 0, electrons: 0, core: 255, heat: glow as u8, zoom: 1.0 };
+        b.atom.draw(&mut b.c, 0, |_| 0.0, look);
+        b.atom.show(l, &b.c);
     }
 }
 
-/// The atom is complete: greets, then the electrons fly off and the screen goes dark
-/// for the desktop to appear. `text` is a small line at the bottom.
-pub fn finish(l: &Layout, text: &str, ms: u64) {
+/// Everything is ready: the electrons fill the shells, the iron is struck and greets,
+/// then the view moves through the atom and the screen goes dark for the desktop to
+/// appear. `text` is a small line at the bottom.
+pub fn finish(l: &Layout, text: &str) {
     let mut g = BOOT.lock();
     let Some(b) = g.as_mut() else { return };
-    b.atom.words(l, &mut b.c, "Welcome", "");
-    let y = l.h as isize - 56;
-    font::centered(&mut b.c, 0, l.w, y, text, 14, Weight::Regular, QUIET);
-    blit(l, &b.c, 0, y, l.w, 24);
-    let end = now_ms() + ms;
-    while now_ms() < end {
-        b.frame(l);
-        time::sleep_ms(12);
-    }
-    const OUT: u64 = 520;
+    // when (ms) the last electron leaves the core, the hammer strikes, the view starts
+    // to move, and all is dark
+    const FILLED: u64 = 1500;
+    const STRIKE: u64 = FILLED + 340;
+    const LEAVE: u64 = STRIKE + 1400;
+    const END: u64 = LEAVE + 700;
     let from = now_ms();
+    let (mut frames, mut last, mut pause) = (0, 0, 0);
     loop {
         let t = now_ms() - from;
-        if t >= OUT {
+        if t >= END {
             break;
         }
-        let p = t as f32 / OUT as f32;
-        let show = 255 - (t * 255 / OUT) as u32;
-        b.c.fill(BLACK);
-        b.atom.draw(&mut b.c, from - b.start + t, |_| 1.0 + 1.6 * ease_in(p), 255, 255, show);
+        pause = pause.max(t - last);
+        last = t;
+        let p = t.saturating_sub(LEAVE) as f32 / (END - LEAVE) as f32;
+        let left = (255.0 * (1.0 - p)) as u32;
+        let look = Look {
+            glow: left,
+            shells: left * (t * 255 / 450).min(255) as u32 / 255,
+            electrons: left,
+            core: (255.0 * (1.0 - p * 2.2).max(0.0)) as u32,
+            heat: 255,
+            zoom: 1.0 + 5.0 * ease_in(p),
+        };
+        let place = |i: usize| ease_out(t.saturating_sub(FILLED * i as u64 / (ELECTRONS - 1) as u64) as f32 / FLIGHT as f32);
+        // only the atom moves until the sparks fly
+        let whole = t >= FILLED;
+        if whole {
+            b.c.fill(BLACK);
+        }
+        b.atom.draw(&mut b.c, t, place, look);
+        if t >= STRIKE {
+            b.atom.strike(&mut b.c, t - STRIKE);
+        }
         let y = b.atom.cy + b.atom.half + 6;
-        font::centered(&mut b.c, 0, l.w, y, "Welcome", 40, Weight::Light, BLACK.mix(WHITE, show as u8));
-        blit(l, &b.c, 0, 0, l.w, l.h);
-        time::sleep_ms(6);
+        if !whole {
+            b.c.fill_rect(0, y, l.w, 60, BLACK);
+        }
+        // "Ferrum" makes way for the greeting
+        let fade = |from: u64| (t.saturating_sub(from) * 255 / 260).min(255) as u32;
+        let (name, hello) = (fade(0) * (255 - fade(FILLED)) / 255, fade(STRIKE) * left / 255);
+        if name > 0 {
+            font::centered(&mut b.c, 0, l.w, y, "Ferrum", 40, Weight::Light, BLACK.mix(WHITE, name as u8));
+        }
+        if hello > 0 {
+            font::centered(&mut b.c, 0, l.w, y, "Welcome", 40, Weight::Light, BLACK.mix(WHITE, hello as u8));
+            font::centered(&mut b.c, 0, l.w, l.h as isize - 56, text, 14, Weight::Regular, BLACK.mix(QUIET, hello as u8));
+        }
+        if whole {
+            blit(l, &b.c, 0, 0, l.w, l.h);
+        } else {
+            b.atom.show(l, &b.c);
+            blit(l, &b.c, 0, y, l.w, 60);
+        }
+        frames += 1;
+        time::sleep_ms(2);
     }
+    crate::serial_println!("boot screen: {} pictures in {} ms, longest wait {} ms", frames, END, pause);
     gfx::with_display(|d| d.fill_rect(0, 0, l.w, l.h, BLACK));
     *g = None;
 }
@@ -273,7 +469,7 @@ pub fn finish(l: &Layout, text: &str, ms: u64) {
 /// The shutdown screen: `c` (what is on the screen now) fades to black and the atom
 /// appears; its electrons fall back and the iron cools until `busy` turns false.
 pub fn farewell(c: &mut Canvas, text: &str, busy: impl Fn() -> bool) {
-    let l = Layout { w: c.w, h: c.h };
+    let l = Layout { w: c.w, h: c.h, lit: false };
     for _ in 0..9 {
         c.blend_rect(0, 0, l.w, l.h, BLACK, 90);
         blit(&l, c, 0, 0, l.w, l.h);
@@ -297,7 +493,9 @@ pub fn farewell(c: &mut Canvas, text: &str, busy: impl Fn() -> bool) {
             1.0 - ease_in(t.saturating_sub(leave) as f32 / FLIGHT as f32)
         };
         let left = 255 - (t.saturating_sub(500) * 255 / (COOL - 500)).min(255) as u32;
-        atom.draw(c, t, place, left, left as u8, (t * 255 / 250).min(255) as u32);
+        let show = (t * 255 / 250).min(255) as u32;
+        let light = left * show / 255;
+        atom.draw(c, t, place, Look { glow: light, shells: light, electrons: show, core: show, heat: left as u8, zoom: 1.0 });
         atom.show(&l, c);
         if t >= COOL && !told {
             told = true;
@@ -316,7 +514,7 @@ pub fn farewell(c: &mut Canvas, text: &str, busy: impl Fn() -> bool) {
 
 /// For machines that cannot switch themselves off.
 pub fn safe_to_turn_off(c: &mut Canvas) {
-    let l = Layout { w: c.w, h: c.h };
+    let l = Layout { w: c.w, h: c.h, lit: false };
     let y = l.h as isize / 2 - 16;
     font::centered(c, 0, l.w, y, "It is now safe to turn off your computer", 20, Weight::Regular, WHITE);
     blit(&l, c, 0, y, l.w, 34);
