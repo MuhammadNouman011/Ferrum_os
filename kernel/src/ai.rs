@@ -7,13 +7,15 @@
 //!   2. live diagnosis    - reads the real scheduler, memory, firewall, IDS
 //!   3. knowledge base    - ~50 OS / security / network topics, ranked by
 //!                          keyword relevance (a tiny search engine)
-//!   4. the web           - if nothing matches and the network is up, it
+//!   4. the web           - an online language model through the gateway; its answer may
+//!                          end with "DO: open paint", which `split_action` checks
+//!                          against a short list. If nothing matches and the network is up, it
 //!                          asks Wikipedia (free, no API key) for a summary
 //!
 //! It also does arithmetic ("what is 12*(3+4)").
 
 use crate::desktop::{self, AppKind};
-use crate::{memory, net, security, task};
+use crate::{memory, net, prefs, security, task, ui};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -24,6 +26,12 @@ pub enum Action {
     Open(AppKind),
     /// open a page in the browser
     Browse(String),
+    /// change how the desktop looks (position in prefs::VIEWS)
+    View(u8),
+    Light(bool),
+    Clock24(bool),
+    NextBackground,
+    Lock,
 }
 
 pub struct Reply {
@@ -36,6 +44,59 @@ pub struct Reply {
 
 fn reply(text: impl Into<String>, source: &'static str) -> Reply {
     Reply { text: text.into(), action: None, ask_web: None, source }
+}
+
+/// Does what an answer asks for.
+pub fn perform(action: Action) {
+    match action {
+        Action::Open(kind) => desktop::request_open(kind),
+        Action::Command(cmd) => {
+            desktop::request_open(AppKind::Terminal);
+            task::spawn_kernel("ai-cmd", 6, move || {
+                crate::tcolor!(crate::gfx::palette::EMBER, "\n[Ferrum AI] running '{}'\n", cmd);
+                crate::shell::execute(&cmd);
+            });
+        }
+        Action::Browse(url) => {
+            *crate::apps_net::BROWSE_REQUEST.lock() = Some(url);
+            desktop::request_open(AppKind::Browser);
+        }
+        Action::View(v) => prefs::VIEW.store(v, Ordering::Relaxed),
+        Action::Light(on) => ui::LIGHT.store(on, Ordering::Relaxed),
+        Action::Clock24(on) => prefs::CLOCK_24.store(on, Ordering::Relaxed),
+        Action::NextBackground => ui::set_theme(ui::theme_index() + 1),
+        Action::Lock => desktop::request_lock(),
+    }
+}
+
+/// Commands the online model may run: they only show something. Everything else it
+/// asks for is ignored, whatever the text says.
+const MODEL_MAY_RUN: [&str; 14] = [
+    "ps", "mem", "uptime", "date", "neofetch", "ls", "schedsim all", "banker", "disksim", "memalloc", "pagesim", "philo", "rw", "help",
+];
+
+/// Takes the last line "DO: ..." off an answer of the online model.
+pub fn split_action(answer: &str) -> (String, Option<Action>) {
+    let Some(at) = answer.rfind("DO:").filter(|&i| i == 0 || answer[..i].ends_with('\n')) else {
+        return (String::from(answer), None);
+    };
+    let text = String::from(answer[..at].trim_end());
+    let line = answer[at + 3..].lines().next().unwrap_or("").trim().trim_end_matches('.').to_ascii_lowercase();
+    let (verb, rest) = line.split_once(' ').unwrap_or((&line, ""));
+    let rest = rest.trim();
+    let action = match verb {
+        "open" => AppKind::from_name(rest).map(Action::Open),
+        "run" => MODEL_MAY_RUN.contains(&rest).then(|| Action::Command(String::from(rest))),
+        "search" if !rest.is_empty() => Some(Action::Browse(alloc::format!("search:{rest}"))),
+        "view" => prefs::VIEWS.iter().position(|v| v.1.to_ascii_lowercase().starts_with(rest) && !rest.is_empty()).map(|i| Action::View(i as u8)),
+        "light" => Some(Action::Light(true)),
+        "dark" => Some(Action::Light(false)),
+        "clock" => Some(Action::Clock24(rest.starts_with("24"))),
+        "background" => Some(Action::NextBackground),
+        "lock" => Some(Action::Lock),
+        _ => None,
+    };
+    (text, action)
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -101,9 +162,41 @@ pub fn think(question: &str) -> Reply {
         }
     }
 
+    // ---- actions: the look of the desktop -----------------------------------------
+    let act = |text: &str, action: Action| Reply { text: String::from(text), action: Some(action), ask_web: None, source: "action" };
+    let order = !lower.starts_with("what") && !lower.starts_with("why") && !lower.starts_with("how") && !has(&ws, &["explain"]) && ws.len() <= 9;
+    if order {
+        if has(&ws, &["camera", "selfie"]) || (has(&ws, &["photo", "picture", "tasveer"]) && has(&ws, &["take", "lo", "le", "khencho", "click"])) {
+            return act("Opening the camera. Press **Turn on the camera**, then the white button takes the photo.", Action::Open(AppKind::Camera));
+        }
+        if has(&ws, &["dark", "light"]) && has(&ws, &["mode", "theme", "switch", "make", "karo", "kardo"]) {
+            let light = has(&ws, &["light"]);
+            return act(if light { "Light mode is on." } else { "Dark mode is on." }, Action::Light(light));
+        }
+        if has(&ws, &["clock", "time", "hour", "hours", "ghante"]) && has(&ws, &["12", "24"]) {
+            let long = has(&ws, &["24"]);
+            return act(if long { "The clock now counts to 24." } else { "The clock now shows am and pm." }, Action::Clock24(long));
+        }
+        if has(&ws, &["background", "wallpaper"]) && has(&ws, &["change", "next", "new", "another", "badlo", "badal"]) {
+            return act("Here is another background. Settings > Background shows all of them.", Action::NextBackground);
+        }
+        if has(&ws, &["view", "style"]) {
+            for (i, (_, name)) in prefs::VIEWS.iter().enumerate() {
+                let first = name.split(' ').next().unwrap_or("").to_ascii_lowercase();
+                if has(&ws, &[first.as_str()]) {
+                    return act(&alloc::format!("The desktop now uses the {name} view."), Action::View(i as u8));
+                }
+            }
+        }
+        if has(&ws, &["lock"]) && has(&ws, &["screen", "computer", "system", "karo", "kardo"]) {
+            return act("Locking the screen.", Action::Lock);
+        }
+    }
+
     // ---- actions: open apps -----------------------------------------------------
-    if has(&ws, &["open", "launch", "start", "show", "kholo", "khol"]) {
-        let apps: [(&[&str], AppKind); 19] = [
+    if has(&ws, &["open", "launch", "start", "show", "kholo", "khol", "chala", "chalao"]) {
+        let apps: [(&[&str], AppKind); 20] = [
+            (&["camera"], AppKind::Camera),
             (&["browser", "internet", "web", "chrome", "google"], AppKind::Browser),
             (&["terminal", "shell", "console"], AppKind::Terminal),
             (&["files", "file", "explorer"], AppKind::Files),
@@ -112,7 +205,7 @@ pub fn think(question: &str) -> Reply {
             (&["lab"], AppKind::Lab),
             (&["notes", "notepad", "editor"], AppKind::Notes),
             (&["calculator", "calc"], AppKind::Calculator),
-            (&["paint", "draw"], AppKind::Paint),
+            (&["paint", "draw", "drawing"], AppKind::Paint),
             (&["game", "games", "snake", "breaker"], AppKind::Games),
             (&["clock", "calendar", "timer", "stopwatch"], AppKind::Clock),
             (&["music", "song", "songs", "player"], AppKind::Music),
@@ -216,8 +309,7 @@ pub fn think(question: &str) -> Reply {
         );
     }
     if has(&ws, &["time", "date", "day"]) && has(&ws, &["what", "today", "current", "now"]) {
-        let (h, m, _) = crate::time::rtc_time();
-        return reply(alloc::format!("It is {h:02}:{m:02} on {}.", desktop::date_text(true)), "CMOS clock");
+        return reply(alloc::format!("It is {} on {}.", prefs::clock_text(), desktop::date_text(true)), "CMOS clock");
     }
     if has(&ws, &["uptime"]) || lower.contains("how long") {
         return reply(alloc::format!("Ferrum has been running for {}.", desktop::uptime_text()), "live kernel data");
@@ -280,7 +372,7 @@ fn topic_of(lower: &str) -> String {
 /// lines of the chat so follow-up questions make sense.
 pub fn llm(question: &str, context: &str) -> Result<String, &'static str> {
     let path = alloc::format!("/ai?q={}&ctx={}", net::url_encode(question), net::url_encode(context));
-    let (status, body) = net::gateway_get(&path).map_err(|_| "the gateway helper is not running")?;
+    let (status, body) = net::gateway_get(&path).map_err(|_| "the gateway helper is not running (start Ferrum with Ferrum.bat)")?;
     if status != 200 {
         return Err("the online model did not answer");
     }

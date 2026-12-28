@@ -447,11 +447,7 @@ pub fn ask(args: &[&str]) {
     tcolor!(palette::DIM, "  (source: {})\n", r.source);
     match r.action {
         Some(ai::Action::Command(cmd)) => crate::shell::execute(&cmd),
-        Some(ai::Action::Open(k)) => desktop::request_open(k),
-        Some(ai::Action::Browse(u)) => {
-            *crate::apps_net::BROWSE_REQUEST.lock() = Some(u);
-            desktop::request_open(desktop::AppKind::Browser);
-        }
+        Some(other) => ai::perform(other),
         None => {}
     }
     if let Some(topic) = r.ask_web {
