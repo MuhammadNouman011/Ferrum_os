@@ -1,6 +1,7 @@
 import numpy as np
 from PIL import Image, ImageFilter
-import os
+import os, sys, io, json, urllib.request
+ART=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','kernel','art')
 W,H=1920,1080
 rng=np.random.default_rng(7)
 def hx(s): s=s.lstrip('#'); return np.array([int(s[i:i+2],16) for i in(0,2,4)],float)/255
@@ -30,7 +31,7 @@ def disc(cx,cy,r):
 def below(top): return np.clip(Y*H-top[None,:]*H+.5,0,1)
 def save(n,im):
     im=np.clip(im,0,1)*255+rng.normal(0,1.1,(H,W,1)); im=Image.fromarray(np.clip(im,0,255).astype('u1'))
-    d=r"D:\Sems 5\OS Lab\Project\kernel\art"; im.save(f'{d}/{n}.jpg',quality=88,subsampling=0); print(n,os.path.getsize(f'{d}/{n}.jpg'))
+    d=ART; im.save(f'{d}/{n}.jpg',quality=88,subsampling=0); print(n,os.path.getsize(f'{d}/{n}.jpg'))
     im.resize((320,180),Image.LANCZOS).save(f'{d}/{n}-small.jpg',quality=88); return im
 # 1 dunes
 def dunes():
@@ -127,9 +128,118 @@ def silk():
         ph=e*9+x[None,:]*2.2+i+.8*np.sin(X*4+e*5); g=.5+.5*np.sin(ph); f=np.clip(g**1.5*.75+.35*np.exp(-np.clip(e,0,9)*16),0,1)
         c=mix(np.ones((H,W,3))*hx(d),np.ones((H,W,3))*hx(l),f); c=mix(c,np.ones_like(c),np.clip(np.exp(-np.clip(e,0,9)*130)*.55+np.clip(g-.93,0,1)*2.2,0,1)); im=mix(im,c,a)
     return im*(1-.25*np.clip((Y-.7)/.3,0,1))[...,None]
-import sys
-s=Image.new('RGB',(1940,1100))
-for i,(n,f) in enumerate([('dunes',dunes),('lake',lake),('north',north),('lavender',lavender),('silk',silk)]):
-    im=save(n,f()); s.paste(im.resize((640,360),Image.LANCZOS),((i%3)*648,(i//3)*368))
-s.paste(Image.open('baked.png').convert('RGB'),(648*2-650+660,368)) if 0 else None
-s.save('walls.png')
+def full(c): return np.ones((H,W,3))*hx(c)
+def ramp(t,stops):
+    ys=[s[0] for s in stops]; c=np.array([hx(s[1]) for s in stops]); return np.stack([np.interp(t,ys,c[:,k]) for k in range(3)],-1)
+def blur(a,r):
+    # three box blurs on each axis, close to a Gaussian of radius r
+    k=max(1,int(r*1.0)); a=a.astype(float)
+    for ax in (0,1,0,1,0,1):
+        n=a.shape[ax]; p=[(0,0)]*a.ndim; p[ax]=(k+1,k); c=np.cumsum(np.pad(a,p,'edge'),axis=ax); a=(np.take(c,range(2*k+1,n+2*k+1),ax)-np.take(c,range(n),ax))/(2*k+1)
+    return a
+def petals():
+    # sheets of coloured light folding over each other, each with a bright rim and a soft shadow
+    im=grad([(0,'#0b1030'),(.5,'#1a1f6b'),(1,'#3a1a6e')]); im=glow(im,.78,.12,.75,'#3f6bff',.6,1.6); im=glow(im,.1,.3,.5,'#7a2bd4',.4,1.6)
+    P=[('#0b1a66','#2f6bff','#8fd0ff',.20,.0),('#2a1a8a','#6a4dff','#c3b0ff',.36,.7),('#6a1a8c','#c23fd6','#ffb0f2',.52,1.5),('#8c1a56','#ff4f86','#ffc0b0',.67,2.3),('#5c1430','#f0703a','#ffd9a0',.83,3.1)]
+    x=X[0]
+    for d,m,l,b,ph in P:
+        top=b+.17*np.sin(x*3.1+ph)*(1.05-.5*x)+.05*np.sin(x*6.1+ph*1.7)-.16*(x-.5)
+        sl=np.gradient(top)*W; e=(Y-top[None,:])/np.sqrt(1+(sl*H/W)**2)[None,:]; a=np.clip(e*H+.5,0,1)
+        im=im*(1-(np.exp(-np.clip(-e,0,9)/.055)*(1-a)*.55)[...,None])
+        t=np.clip(e/.34,0,1); fold=.5+.5*np.sin(e*13+x[None,:]*3.4+ph*2); c=ramp(np.clip(t*1.05+.20*(fold-.5)*np.clip(t*5,0,1),0,1),[(0,l),(.16,m),(.38,m),(1,d)])
+        c=1-(1-c)*(1-(np.exp(-np.clip(e,0,9)/.004)*.55)[...,None]); im=mix(im,c,a)
+    return im
+def strands():
+    # a ribbon of fine threads twisting through the dark
+    im=grad([(0,'#040814'),(.6,'#071326'),(1,'#0a1a2c')]); im=glow(im,.62,.55,.8,'#0b5a7a',.55,1.6); im=glow(im,.18,.75,.55,'#4a1a8a',.45,1.6)
+    x=X[0]; add=np.zeros((H,W,3)); N=170
+    for k in range(N):
+        u=k/(N-1); s=(u-.5)*2
+        y=.54+.15*np.sin(x*4.3+.4)+.05*np.sin(x*8.1+1)+s*(.05+.23*np.abs(np.sin(x*3.4+.7))**1.3)*np.cos(x*5.2+s*1.1)+.03*np.sin(x*9+u*5)
+        sl=np.gradient(y)*H; w=np.sqrt(1+sl**2); g=np.exp(-(np.abs(Y-y[None,:])*H/w[None,:]/.95)**1.6)
+        col=ramp(np.clip(x*.75+u*.35,0,1),[(0,'#7a4dff'),(.3,'#2f8bff'),(.55,'#19e0d0'),(.8,'#7dffb0'),(1,'#ffe08a')]); add+=(g*(.10+.30*np.sin(np.pi*u)**2+.35*(k%17==0)))[...,None]*col[None]
+    add=add+blur(add,10)*.9+blur(add,45)*.9; return 1-(1-im)*np.exp(-add*1.15)
+def reeded():
+    # a sunset seen through ribbed glass
+    n=26; r=X*n; f=r-np.floor(r)-.5; lens=(X+(-f*3.4*(.55+.45*4*f*f))/n*1.6); lens=np.clip(lens,-.2,1.2)*np.ones_like(Y)
+    def field(u):
+        v=Y+.06*np.sin(u*5); t=ramp(np.clip(v,0,1),[(0,'#101b52'),(.3,'#4b2f9a'),(.52,'#d1467f'),(.68,'#ff8a4f'),(.82,'#ffcb7a'),(1,'#5a2350')])
+        d=np.sqrt(((u-.64)*W/H)**2+(Y-.50)**2); t=mix(t,np.ones_like(t)*hx('#ffe9c0'),1/(1+np.exp((d-.23)/.012))*np.clip(1.15-(Y-.27)*1.3,0,1)); g=np.exp(-(d/.5)**2)*.35; t=mix(t,np.ones_like(t)*hx('#ffb27a'),g)
+        d2=np.sqrt(((u-.15)*W/H)**2+(Y-.95)**2); return mix(t,np.ones_like(t)*hx('#2a5bff'),np.exp(-(d2/.55)**2)*.8)
+    im=field(lens); im=im*(1-.30*np.clip(np.abs(f)*2,0,1)**5)[...,None]; im=1-(1-im)*(1-(np.exp(-((f+.30)/.05)**2)*.16*np.ones_like(Y))[...,None]); return im
+def pines():
+    # firs on hillsides, one behind the other in the morning mist
+    im=grad([(0,'#0f2b45'),(.25,'#2f6480'),(.45,'#d99a7c'),(.6,'#ffd2a0'),(1,'#ffd2a0')]); im=glow(im,.70,.46,.24,'#ffb880',.35,1.5)
+    L=[(.40,.10,2,'#7f98a8',.030),(.50,.10,5,'#5e9096',.045),(.60,.09,8,'#3a6e76',.068),(.72,.08,11,'#1f4e57',.10),(.87,.07,14,'#0d2c35',.155)]
+    for i,(b,a,s,c,hh) in enumerate(L):
+        ss=2; w2=W*ss; g=b-a*(noise1(w2,[3,7,15],s)-.5)*2; r=np.random.default_rng(s); t=g.copy(); x=-20.
+        while x<w2+20:
+            h=hh*r.uniform(.45,1.15); w=h*H*ss*r.uniform(.17,.23); lo,hi=max(0,int(x-w)),min(w2,int(x+w)+1)
+            if hi>lo:
+                xs=np.arange(lo,hi); d=np.abs(xs-x)/w; k=9; st=np.ceil((1-d)*k)/k; pr=(1-d)*.72+st*.28*(.8+.2*np.sin(xs*1.7)); pr=np.where(d<.03,1.04,pr*.97)
+                base=g[min(w2-1,max(0,int(x)))]; t[xs]=np.minimum(t[xs],base+.02-h*np.clip(pr,0,1.1))
+            x+=w*r.uniform(.45,1.25)
+        m=np.clip(Y*H-t.reshape(W,ss)[None,:,0]*H+.5,0,1)*.5+np.clip(Y*H-t.reshape(W,ss)[None,:,1]*H+.5,0,1)*.5
+        gg=g[::ss]; dep=np.clip((Y-gg[None,:]+hh*.5)/.20,0,1); fog=noise2(W,H,3,9,40+i,4); f=np.clip(dep**1.2*(.55+1.0*(fog-.25)),0,.92)*(1-.16*i)
+        c=mix(full(c),full(['#eab998','#c9ac9c','#94a09e','#5b8088','#1f4a58'][i]),f); im=mix(im,c,m); im=glow(im,.70,.34+.05*i,.40,'#ffcf9a',.07,1.5)
+    return im
+def skyline():
+    # a city across the water after sunset
+    im=grad([(0,'#0b1238'),(.28,'#2b2a6e'),(.46,'#8a3f86'),(.58,'#f0787a'),(.66,'#ffc48a'),(1,'#ffc48a')]); hor=.68; im=glow(im,.42,.66,.55,'#ffb070',.55,1.4)
+    n=noise2(W,H,3,18,91,5); im=mix(im,full('#ff9fa0'),np.clip((n-.52)*4,0,1)*np.clip(1-np.abs(Y-.36)/.22,0,1)*.45)
+    r=np.random.default_rng(17); st=r.random((H,W)); im=1-(1-im)*(1-((st>.9996)*np.clip(1-Y/.35,0,1)*.8)[...,None])
+    ext=np.zeros((H,W,3)); hy=int(hor*H)
+    for lay,(col,lo,hi,wl,wh,lit,wc) in enumerate([('#7a4a86',.05,.20,26,64,.0,'#ffd9a0'),('#3f2a66',.08,.29,34,78,.22,'#ffcf8a'),('#171238',.04,.22,44,104,.34,'#ffd890')]):
+        x=-10
+        while x<W:
+            w=int(r.uniform(wl,wh)); env=.45+.55*np.exp(-((x/W-(.62,.40,.55)[lay])/.24)**2); h=int(r.uniform(lo,hi)*env*H*1.15); x0,x1=max(0,x),min(W,x+w); y0=hy-h
+            if x1-x0>6:
+                yy=np.linspace(0,1,h)[:,None,None]; im[y0:hy,x0:x1]=hx(col)*(1-yy*.35)+hx('#ff8a7a')*yy*(.35,.22,.06)[lay]
+                if r.random()<.30: q=(x0+x1)//2; k=int(h*.16); im[y0-k:y0,q-1:q+2]=hx(col)
+                if r.random()<.35 and w>30: k=int(h*.07)+3; im[y0-k:y0,x0+w//5:x1-w//5]=hx(col)
+                if lit:
+                    for wy in range(y0+7,hy-6,9):
+                        for wx in range(x0+5,x1-6,8):
+                            if r.random()<lit*(.5+.5*np.sin(wx*.05+wy*.013+x)): b=r.uniform(.35,1); cc=hx(wc if r.random()<.8 else '#bfe0ff'); im[wy:wy+4,wx:wx+3]=im[wy:wy+4,wx:wx+3]*(1-b)+cc*b; ext[wy:wy+4,wx:wx+3]=cc*b
+            x+=w+int(r.uniform(-6,5))
+    im=1-(1-im)*(1-np.clip(blur(ext,5)*.9+blur(ext,18)*1.1,0,1)); out=im.copy(); bl=blur(im[:hy],2.0); xs0=np.arange(W)
+    for y in range(hy,H):
+        k=y-hy; s=min(int(k*1.35),hy-1); xs=np.clip(xs0+(1.5+k*.035)*np.sin(k*.62+2*np.sin(k*.11))+(k*.03)*np.sin(xs0*.013+k*.24),0,W-1).astype(int); out[y]=bl[hy-1-s][xs]
+    wat=out[hy:].copy(); a=np.zeros_like(wat); K=range(-10,11,2)
+    for k in K: a+=wat[np.clip(np.arange(H-hy)+k,0,H-hy-1)]
+    d=np.linspace(0,1,H-hy)[:,None]*np.ones_like(X); wat=mix(a/len(K)*.86,np.ones_like(wat)*hx('#0d1238'),.12+.62*d**1.2); im[hy:]=wat; return im
+GEN=[dunes,lake,north,lavender,silk]
+NEW=[petals,strands,reeded,pines,skyline]
+# Photographs from images.nasa.gov: file, NASA id, how much of the largest 16:9 crop to keep, where it sits (x, y), brightness
+PHOTOS=[('cliffs','carina_nebula',1,.5,.5,1),('bubble','GSFC_20171208_Archive_e000383',1,.5,.42,1),('ophiuchi','PIA10181',1,.5,.5,1),('galaxy','PIA09579',1,.5,.5,1),
+ ('tarantula','PIA14415',.97,.5,.5,.92),('saturn','PIA17172',1,.5,.5,1.1),('southern','iss065e214281',1,.5,.55,.95),('nile','iss030e112822',.86,1,.25,1.15),('tokyo','iss036e030793',1,.5,.5,1),
+ ('moon','iss055e000034',1,.5,.5,1),('bahamas','iss064e002482',1,.5,.5,.85),('milkyway','iss072e159833',1,.5,.8,1.1),('gotland','GSFC_20171208_Archive_e001928',1,.5,.42,.95),('iceberg','GSFC_20171208_Archive_e000736',1,.5,.75,1)]
+def fetch(id):
+    get=lambda u: urllib.request.urlopen(urllib.request.Request(u.replace(' ','%20').replace('http:','https:'),headers={'User-Agent':'wallpaper-maker/1.0'}),timeout=90).read()
+    us=[x['href'] for x in json.loads(get('https://images-api.nasa.gov/asset/'+id))['collection']['items']]; best=None
+    for k in ('~large.jpg','~orig.jpg'):
+        for u in [u for u in us if u.endswith(k)][:1]:
+            im=Image.open(io.BytesIO(get(u))).convert('RGB')
+            if best is None or im.width>best.width: best=im
+        if best is not None and best.width>=W and best.height>=H: break
+    return best
+def compact(n,im,limit=390_000):
+    # the best quality that stays under the limit: the boot loader reads all of these from disk
+    for q in range(92,60,-2):
+        b=io.BytesIO(); im.save(b,'JPEG',quality=q,subsampling=2,optimize=True)
+        if b.tell()<=limit: break
+    open(f'{ART}/{n}.jpg','wb').write(b.getvalue()); print(n,q,b.tell())
+    im.resize((320,180),Image.LANCZOS).save(f'{ART}/{n}-small.jpg',quality=88)
+def photo(n,id,keep,fx,fy,gain,src=None):
+    im=Image.open(f'{src}/{id}.png').convert('RGB') if src else fetch(id); w,h=im.size; k=min(w/16,h/9)*keep; cw,ch=k*16,k*9; x,y=(w-cw)*fx,(h-ch)*fy
+    im=im.resize((W,H),Image.LANCZOS,box=(x,y,x+cw,y+ch)); compact(n,im if gain==1 else im.point(lambda v: min(255,int(v*gain+.5))))
+if __name__=='__main__':
+    # python make_wallpapers.py [name ...]: all of them, or only the ones named
+    Image.MAX_IMAGE_PIXELS=None; want=lambda n: len(sys.argv)<2 or n in sys.argv[1:]
+    for f in GEN:
+        if want(f.__name__): save(f.__name__,f())
+    for f in NEW:
+        # a little noise hides the banding of 8-bit gradients
+        if want(f.__name__): compact(f.__name__,Image.fromarray(np.clip(np.clip(f(),0,1)*255+np.random.default_rng(1).normal(0,.8,(H,W,1))+.5,0,255).astype('u1')))
+    for p in PHOTOS:
+        if want(p[0]): photo(*p,src=os.environ.get('NASA_CACHE'))

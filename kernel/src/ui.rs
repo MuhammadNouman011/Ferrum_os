@@ -46,8 +46,9 @@ macro_rules! scenic {
 }
 
 /// The first eight are photographs of iron-rich ground: Mars from orbit, and the
-/// Sahara and a sunrise seen from the space station.
-pub static THEMES: [Theme; 16] = [
+/// Sahara and a sunrise seen from the space station. After the painted ones come
+/// deep space, Earth from orbit, and five more made by `tools/make_wallpapers.py`.
+pub static THEMES: [Theme; 35] = [
     scenic!("Melas", "melas", 0xf08a4b, "Blue dunes in Melas Chasma, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
     scenic!("Nili Patera", "nili", 0xf0a184, "Moving dunes in Nili Patera, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
     scenic!("Blue dune", "bluedune", 0x6fb1ea, "A blue dune in Lyot Crater, Mars. NASA/JPL-Caltech/Univ. of Arizona"),
@@ -91,6 +92,25 @@ pub static THEMES: [Theme; 16] = [
         photo: None,
         caption: "",
     },
+    scenic!("Cosmic cliffs", "cliffs", 0xf0a262, "The Cosmic Cliffs in the Carina Nebula, from the Webb telescope. NASA, ESA, CSA, STScI"),
+    scenic!("Bubble", "bubble", 0x5cc4e8, "The Bubble Nebula, from the Hubble telescope. NASA, ESA, Hubble Heritage Team"),
+    scenic!("Ophiuchi", "ophiuchi", 0xf0a090, "Newborn stars in the Rho Ophiuchi cloud. NASA/JPL-Caltech/Harvard-Smithsonian CfA"),
+    scenic!("Galaxy", "galaxy", 0xd9a0e8, "The spiral galaxy M81. NASA/JPL-Caltech/ESA/Harvard-Smithsonian CfA"),
+    scenic!("Tarantula", "tarantula", 0x8fa8ff, "The Tarantula Nebula, from Chandra, Hubble and Spitzer. NASA/CXC/STScI/JPL/PSU"),
+    scenic!("Saturn", "saturn", 0xd8c08a, "Saturn with the Sun behind it, from Cassini. NASA/JPL-Caltech/SSI"),
+    scenic!("Southern lights", "southern", 0x8fdc7a, "The aurora australis over the Indian Ocean, from the space station. NASA"),
+    scenic!("Nile", "nile", 0xf2b877, "The Nile and its delta at night, from the space station. NASA"),
+    scenic!("Tokyo", "tokyo", 0xecc85c, "Tokyo at night, from the space station. NASA/Karen Nyberg"),
+    scenic!("Moon", "moon", 0x6aaef5, "The Moon above the edge of the Earth, from the space station. NASA"),
+    scenic!("Bahamas", "bahamas", 0x4fd6d6, "Shallow water and sand off the Bahamas, from the space station. NASA"),
+    scenic!("Milky Way", "milkyway", 0xb0a4f0, "The Milky Way above the glow of the air, from the space station. NASA/Don Pettit"),
+    scenic!("Gotland", "gotland", 0x9fc4e8, "Plankton swirling around Gotland in the Baltic Sea. NASA Goddard"),
+    scenic!("Iceberg", "iceberg", 0xb4a6f0, "An iceberg under the stars in North Star Bay, Greenland. NASA/Jeremy Harbeck"),
+    scenic!("Petals", "petals", 0xff8fa6, "Painted for Ferrum"),
+    scenic!("Strands", "strands", 0x45dcd0, "Painted for Ferrum"),
+    scenic!("Ribbed glass", "reeded", 0xffa070, "Painted for Ferrum"),
+    scenic!("Pines", "pines", 0xf0b48c, "Painted for Ferrum"),
+    scenic!("Skyline", "skyline", 0xf29ac0, "Painted for Ferrum"),
 ];
 
 static THEME: AtomicUsize = AtomicUsize::new(0);
@@ -336,11 +356,17 @@ pub fn frost(c: &mut Canvas, x: isize, y: isize, w: usize, h: usize, r: usize, t
                 }
                 let cy = if ty < ri { ri - ty } else if ty >= h as isize - ri { ty - (h as isize - ri - 1) } else { 0 };
                 let row = py as usize * c.w;
+                if cy == 0 {
+                    let (a0, a1) = (x.clamp(0, c.w as isize) as usize, (x + w as isize).clamp(0, c.w as isize) as usize);
+                    let a1 = a1.max(a0);
+                    crate::canvas::tint_row(&mut c.px[row + a0..row + a1], &f.px[row + a0..row + a1], t, a);
+                    continue;
+                }
                 for px in x.max(0)..(x + w as isize).min(c.w as isize) {
                     let tx = px - x;
                     let i = row + px as usize;
                     let v = crate::canvas::blend_px(f.px[i], t, a);
-                    let cx = if cy == 0 { 0 } else if tx < ri { ri - tx } else if tx >= w as isize - ri { tx - (w as isize - ri - 1) } else { 0 };
+                    let cx = if tx < ri { ri - tx } else if tx >= w as isize - ri { tx - (w as isize - ri - 1) } else { 0 };
                     c.px[i] = if cx == 0 { v } else { crate::canvas::blend_px(c.px[i], v, crate::canvas::corner_coverage(cx, cy, ri) as u32) };
                 }
             }
@@ -520,10 +546,20 @@ pub enum Icon {
     Music,
     Chat,
     PartlyCloudy,
+    Apps,
+    Refresh,
+    Schedule,
+    Vault,
+    Library,
+    Dinner,
+    Link,
+    Lock,
+    Scan,
+    Camera,
 }
 
-/// Icons are stored at 96 x 96, four bytes a pixel, colours premultiplied by alpha.
-const ART: usize = 96;
+/// Icons are stored at 128 x 128, four bytes a pixel, colours premultiplied by alpha.
+const ART: usize = 128;
 static ICON_ART: &[u8] = include_bytes!("../art/icons.rgba");
 
 struct CachedIcon {
@@ -534,17 +570,6 @@ struct CachedIcon {
 }
 
 static ICONS: spin::Mutex<alloc::vec::Vec<CachedIcon>> = spin::Mutex::new(alloc::vec::Vec::new());
-
-/// In the Ferrum view app icons are tiles of the periodic table; everything else,
-/// and every icon in the other views, is a picture.
-fn element_of(which: Icon) -> Option<&'static crate::elements::Element> {
-    use crate::desktop::AppKind;
-    use crate::prefs::{view, View};
-    if view() != View::Ferrum {
-        return None;
-    }
-    AppKind::ALL.iter().find(|k| k.icon() == which).map(|k| crate::elements::of(*k))
-}
 
 // ---- line symbols -----------------------------------------------------------------------
 
@@ -614,10 +639,6 @@ pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
         DEFERRED.lock().push(Deferred::Icon(x, y, size, which));
         return;
     }
-    if let Some(e) = element_of(which) {
-        let fill = if which == Icon::About { crate::elements::HOT } else { e.group.color() };
-        return crate::elements::icon(c, x, y, size, e.symbol, fill);
-    }
     let mut cache = ICONS.lock();
     let i = match cache.iter().position(|e| e.which == which && e.size == size) {
         Some(i) => i,
@@ -638,6 +659,64 @@ pub fn icon(c: &mut Canvas, x: isize, y: isize, size: usize, which: Icon) {
         let inv = 255 - p[3] as u32;
         let ch = |shift: u32, s: u8| (((*d >> shift & 255) * inv + 127) / 255 + s as u32).min(255) << shift;
         *d = ch(16, p[0]) | ch(8, p[1]) | ch(0, p[2]);
+    }
+}
+
+/// Draws an icon at a place and size given in 1/16 px, for icons that move and grow
+/// without steps. The picture is read between its pixels, from the stored one or
+/// from a copy half as large.
+pub fn icon_at(c: &mut Canvas, x16: isize, y16: isize, size16: isize, which: Icon) {
+    struct Levels(Icon, [alloc::vec::Vec<u32>; 2]);
+    static LEVELS: spin::Mutex<alloc::vec::Vec<Levels>> = spin::Mutex::new(alloc::vec::Vec::new());
+    let mut all = LEVELS.lock();
+    if !all.iter().any(|l| l.0 == which) {
+        // with an empty border, so that reading beside the picture needs no test
+        let level = |size: usize| {
+            let mut v = alloc::vec![0u32; (size + 2) * (size + 2)];
+            for (i, p) in scale_icon(which, size).into_iter().enumerate() {
+                v[(i / size + 1) * (size + 2) + i % size + 1] = u32::from_le_bytes(p);
+            }
+            v
+        };
+        all.push(Levels(which, [level(ART), level(ART / 2)]));
+    }
+    let Some(l) = all.iter().find(|l| l.0 == which) else { return };
+    let half = size16 <= (ART / 2 * 16) as isize;
+    let (n, px) = (if half { ART / 2 } else { ART } as isize, &l.1[half as usize]);
+    // the lanes 0 and 2, and 1 and 3, of two pixels mixed at once
+    let mix = |a: u32, b: u32, t: u32| {
+        let k = 256 - t;
+        (((a & 0xff00ff) * k + (b & 0xff00ff) * t) >> 8 & 0xff00ff) | (((a >> 8 & 0xff00ff) * k + (b >> 8 & 0xff00ff) * t) & 0xff00ff00)
+    };
+    // pixel and part (0..256) of the picture for a pixel of the screen
+    let from = |p: isize, o: isize| {
+        let v = ((p * 16 + 8 - o) * n * 256 / size16.max(1) - 128).clamp(-256, n * 256 - 1) + 256;
+        ((v >> 8) as usize, (v & 255) as u32)
+    };
+    let last = |o: isize, end: usize| ((o + size16 + 15) / 16).min(end as isize);
+    let x0 = (x16 / 16).max(0);
+    let across: alloc::vec::Vec<(usize, u32)> = (x0..last(x16, c.w)).map(|x| from(x, x16)).collect();
+    let wide = n as usize + 2;
+    for y in (y16 / 16).max(0)..last(y16, c.h) {
+        let (v, fy) = from(y, y16);
+        let (upper, lower) = px[v * wide..(v + 2) * wide].split_at(wide);
+        let row = &mut c.px[y as usize * c.w + x0 as usize..][..across.len()];
+        for (d, &(u, fx)) in row.iter_mut().zip(&across) {
+            let four = [upper[u], upper[u + 1], lower[u], lower[u + 1]];
+            if four[0] | four[1] | four[2] | four[3] == 0 {
+                continue;
+            }
+            let p = mix(mix(four[0], four[1], fx), mix(four[2], four[3], fx), fy);
+            // the stored order is r, g, b, a; the screen wants b first
+            let rgb = (p & 255) << 16 | p & 0xff00 | p >> 16 & 255;
+            let i = 255 - (p >> 24);
+            *d = if i == 0 {
+                rgb
+            } else {
+                let i = i + (i >> 7);
+                (((*d & 0xff00ff) * i >> 8 & 0xff00ff) | ((*d & 0xff00) * i >> 8 & 0xff00)) + rgb
+            };
+        }
     }
 }
 
